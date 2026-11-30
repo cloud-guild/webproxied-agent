@@ -401,16 +401,13 @@ func (s *state) markers(dir string) *markers {
 		return err == nil && info.IsDir()
 	}
 
-	// WordPress: 読むのは本体の版（wp-includes/version.php）のため、それがあれば、その読み取りを確かめる
-	// （wp-config.php は秘密を含み、読めないのが正しい設定のため、読めるかを問わない）
-	hasVersion := isFile("wp-includes/version.php")
-	switch {
-	case hasVersion && (isFile("wp-config.php") || isDir("wp-content")):
+	// WordPress: 本体（wp-includes）があり、wp-config.php か wp-content もあるディレクトリだけ。
+	// 読めるかは、読むファイル（本体の版の wp-includes/version.php）で確かめる。
+	// wp-config.php は秘密を含み、読めないのが正しい設定のため、読めるかを問わない。
+	// wp-config.php だけのディレクトリ（本体の1つ上に wp-config.php を置く構成・Bedrock の web）は、WordPress としない
+	if isDir("wp-includes") && (isFile("wp-config.php") || isDir("wp-content")) {
 		m.kinds = append(m.kinds, KindWordPress)
 		files = append(files, "wp-includes/version.php")
-	case isFile("wp-config.php"):
-		m.kinds = append(m.kinds, KindWordPress)
-		files = append(files, "wp-config.php")
 	}
 	if isFile("composer.lock") {
 		m.kinds = append(m.kinds, KindComposer)

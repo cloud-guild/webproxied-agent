@@ -36,9 +36,8 @@ func testdataRoot(t *testing.T, name string) string {
 func TestDiscoverUbuntu(t *testing.T) {
 	got := discover(t, testdataRoot(t, "ubuntu"))
 	want := []Candidate{
-		// Bedrock: 公開ディレクトリ（web）に wp-config.php、親に composer.lock（それぞれ別の候補）
+		// Bedrock: 親の composer.lock の候補だけ（公開ディレクトリ web は wp-config.php だけのため、WordPress の候補にしない）
 		{Path: "/srv/blog", Kinds: []string{"composer"}, Sources: []string{"apache", "scan"}, ServerNames: []string{"blog.example.com", "www.blog.example.com"}, Readable: true},
-		{Path: "/srv/blog/web", Kinds: []string{"wordpress"}, Sources: []string{"apache", "scan"}, ServerNames: []string{"blog.example.com", "www.blog.example.com"}, Readable: true},
 		// Laravel: 公開ディレクトリ（public）の1つ上
 		{Path: "/var/www/shop/current", Kinds: []string{"composer", "npm"}, Sources: []string{"nginx", "scan"}, ServerNames: []string{"shop.example.com", "www.shop.example.com"}, Readable: true},
 		// よくある場所だけで見つけたもの（設定で見つけたものの後）
@@ -109,6 +108,11 @@ func TestDiscoverPermissions(t *testing.T) {
 	write(t, filepath.Join(root, "var/www/wp/wp-config.php"), "")
 	write(t, filepath.Join(root, "var/www/wp/wp-includes/version.php"), "")
 	os.MkdirAll(filepath.Join(root, "var/www/wp/wp-content"), 0o755)
+	// 本体の wp-includes に入れなければ、読むファイル（version.php）を読めない候補にする（wp-config.php は問わない）
+	write(t, filepath.Join(root, "var/www/wpx/wp-config.php"), "")
+	write(t, filepath.Join(root, "var/www/wpx/wp-includes/version.php"), "")
+	os.Chmod(filepath.Join(root, "var/www/wpx/wp-includes"), 0)
+	t.Cleanup(func() { os.Chmod(filepath.Join(root, "var/www/wpx/wp-includes"), 0o755) })
 
 	for _, p := range []string{"var/www/lock/composer.lock", "var/www/wp/wp-config.php"} {
 		os.Chmod(filepath.Join(root, p), 0)
@@ -124,21 +128,25 @@ func TestDiscoverPermissions(t *testing.T) {
 		{Path: "/var/www/laravel/public", Kinds: []string{}, Sources: []string{"nginx"}, ServerNames: []string{"laravel.example.com"}, Error: "permission_denied:/var/www/laravel/public"},
 		{Path: "/var/www/lock", Kinds: []string{"composer", "npm"}, Sources: []string{"nginx", "scan"}, ServerNames: []string{"lock.example.com"}, Error: "permission_denied:/var/www/lock/composer.lock"},
 		{Path: "/var/www/wp", Kinds: []string{"wordpress"}, Sources: []string{"nginx", "scan"}, ServerNames: []string{"wp.example.com"}, Readable: true},
+		{Path: "/var/www/wpx", Kinds: []string{"wordpress"}, Sources: []string{"scan"}, ServerNames: []string{}, Error: "permission_denied:/var/www/wpx/wp-includes/version.php"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("候補が違う:\n got: %+v\nwant: %+v", got, want)
 	}
 }
 
-// WordPress の目印: wp-config.php、なければ wp-includes/version.php と wp-content の両方
+// WordPress の目印: 本体（wp-includes）と、wp-config.php か wp-content のどちらか
 func TestDiscoverWordPressMarkers(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "var/www/a/wp-config.php"), "")
+	write(t, filepath.Join(root, "var/www/a/wp-includes/version.php"), "")
 	write(t, filepath.Join(root, "var/www/b/wp-includes/version.php"), "")
 	os.MkdirAll(filepath.Join(root, "var/www/b/wp-content"), 0o755)
 	// 本体だけ（wp-content が無い）は、WordPress としない
 	write(t, filepath.Join(root, "var/www/c/wp-includes/version.php"), "")
 	write(t, filepath.Join(root, "var/www/d/pnpm-lock.yaml"), "")
+	// wp-config.php だけ（本体が無い）は、WordPress としない
+	write(t, filepath.Join(root, "var/www/e/wp-config.php"), "")
 
 	got := discover(t, root)
 	var paths []string
@@ -337,5 +345,37 @@ func TestDiscoverNginxLocationRoot(t *testing.T) {
 	}
 	if want := []string{"/opt/loc=loc.example.com", "/opt/server=both.example.com"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// 本体の1つ上の階層に wp-config.php を置く構成: 本体のディレクトリだけを WordPress の候補にする。
+// 1つ上に composer.lock などがあれば、その種類の候補として残し、readable は wp-config.php で判断しない
+func TestDiscoverWPConfigAbove(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "etc/nginx/nginx.conf"), `http {
+		server { server_name corp.example.com; root /var/www/corp/wordpress; }
+		server { server_name shop.example.com; root /var/www/shop/wp; }
+	}`)
+	write(t, filepath.Join(root, "var/www/corp/wp-config.php"), "")
+	write(t, filepath.Join(root, "var/www/corp/wordpress/wp-includes/version.php"), "")
+	os.MkdirAll(filepath.Join(root, "var/www/corp/wordpress/wp-content"), 0o755)
+	write(t, filepath.Join(root, "var/www/shop/wp-config.php"), "")
+	write(t, filepath.Join(root, "var/www/shop/composer.lock"), "")
+	write(t, filepath.Join(root, "var/www/shop/wp/wp-includes/version.php"), "")
+	os.MkdirAll(filepath.Join(root, "var/www/shop/wp/wp-content"), 0o755)
+	if os.Geteuid() != 0 {
+		// wp-config.php は、専用ユーザーで読めないのが正しい設定
+		os.Chmod(filepath.Join(root, "var/www/corp/wp-config.php"), 0)
+		os.Chmod(filepath.Join(root, "var/www/shop/wp-config.php"), 0)
+	}
+
+	got := discover(t, root)
+	want := []Candidate{
+		{Path: "/var/www/corp/wordpress", Kinds: []string{"wordpress"}, Sources: []string{"nginx", "scan"}, ServerNames: []string{"corp.example.com"}, Readable: true},
+		{Path: "/var/www/shop", Kinds: []string{"composer"}, Sources: []string{"nginx", "scan"}, ServerNames: []string{"shop.example.com"}, Readable: true},
+		{Path: "/var/www/shop/wp", Kinds: []string{"wordpress"}, Sources: []string{"nginx", "scan"}, ServerNames: []string{"shop.example.com"}, Readable: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("候補が違う:\n got: %+v\nwant: %+v", got, want)
 	}
 }
