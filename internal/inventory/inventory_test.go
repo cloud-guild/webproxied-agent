@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloud-guild/webproxied-agent/internal/apps"
 	"github.com/cloud-guild/webproxied-agent/internal/command"
@@ -188,5 +189,33 @@ func TestApplicationsJSON(t *testing.T) {
 	data, _ = json.Marshal(Inventory{Applications: &empty})
 	if !strings.Contains(string(data), `"applications":[]`) {
 		t.Fatalf("unexpected: %s", data)
+	}
+}
+
+// app_candidates は、いつも送る（候補が無ければ空の配列）
+func TestAppCandidatesJSON(t *testing.T) {
+	inv := (&fake{}).collector(t.TempDir()).Collect(context.Background())
+	data, _ := json.Marshal(inv)
+	if !strings.Contains(string(data), `"app_candidates":[]`) {
+		t.Fatalf("空の配列にしない: %s", data)
+	}
+
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "var/www/site"), 0o755)
+	os.WriteFile(filepath.Join(root, "var/www/site/composer.lock"), []byte("{}"), 0o644)
+	c := (&fake{}).collector(root)
+	c.Candidates = &apps.Discoverer{Root: root, Timeout: 10 * time.Second}
+	data, _ = json.Marshal(c.Collect(context.Background()))
+	want := `"app_candidates":[{"path":"/var/www/site","kinds":["composer"],"sources":["scan"],"server_names":[],"readable":true}]`
+	if !strings.Contains(string(data), want) {
+		t.Fatalf("got %s", data)
+	}
+}
+
+// 前回の探索が終わっていない（Discover が nil）ときは、app_candidates を null で送る（送り先は前の候補を残す）
+func TestAppCandidatesNull(t *testing.T) {
+	data, _ := json.Marshal(Inventory{AppCandidates: nil})
+	if !strings.Contains(string(data), `"app_candidates":null`) {
+		t.Fatalf("got %s", data)
 	}
 }
