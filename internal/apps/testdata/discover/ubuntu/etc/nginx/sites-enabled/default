@@ -9,5 +9,5 @@ server {
 }
 server {
 	server_name noroot.example.com;
-	location / { root /srv/blog/web; }
+	location /blog { root /srv/blog/web; }
 }

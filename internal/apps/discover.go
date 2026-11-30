@@ -151,15 +151,16 @@ func (s *state) add(h hit) {
 	}
 }
 
-// Discover は、候補を探す。1件も無いとき・探せなかったときは、空の配列を返す（nil にしない）。
+// Discover は、候補を探す。1件も無いとき・時間切れのときは、空の配列（または途中までの結果）を返す。
+// 前回の探索がまだ終わっていない（応答の無いマウントなど）ときは、探さずに nil を返す
+// （送り先は、配列でない値を「キーが無い」と同じに扱い、前の候補を残す）。
 func (d *Discoverer) Discover(ctx context.Context) []Candidate {
 	if d.running != nil {
 		select {
 		case <-d.running:
 			d.running = nil
 		default:
-			// 前回の探索が、まだ終わっていない（応答の無いマウントなど）
-			return []Candidate{}
+			return nil
 		}
 	}
 

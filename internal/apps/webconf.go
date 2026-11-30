@@ -314,6 +314,8 @@ type nginxReader struct {
 type nginxServer struct {
 	names []string
 	root  string
+	// locationRoot は、location / の直下の root（server の直下に root が無いときだけ使う）。
+	locationRoot string
 }
 
 func (r *nginxReader) read() []webRoot {
@@ -350,13 +352,24 @@ func (r *nginxReader) walk(nodes []nginxNode, depth int, srv *nginxServer) {
 		case srv == nil && n.name == "server" && n.hasBlock:
 			s := &nginxServer{}
 			r.walk(n.block, depth, s)
-			if s.root != "" {
-				r.roots = append(r.roots, webRoot{dir: s.root, source: SourceNginx, names: s.names})
+			root := s.root
+			if root == "" {
+				root = s.locationRoot
+			}
+			if root != "" {
+				r.roots = append(r.roots, webRoot{dir: root, source: SourceNginx, names: s.names})
 			}
 		case srv == nil && n.hasBlock:
 			r.walk(n.block, depth, nil)
+		case srv != nil && n.hasBlock && n.name == "location" && len(n.args) == 1 && n.args[0] == "/":
+			// よくある書き方: location / { root …; }（その直下だけ。ほかの location・if の中の root は読まない）
+			for _, c := range n.block {
+				if !c.hasBlock && c.name == "root" && len(c.args) == 1 && srv.locationRoot == "" && usableRoot(c.args[0]) {
+					srv.locationRoot = c.args[0]
+				}
+			}
 		case srv != nil && n.hasBlock:
-			// location・if などの中の root は読まない
+			// ほかの location・if などの中の root は読まない
 		case srv != nil && n.name == "server_name":
 			srv.names = addHosts(srv.names, n.args...)
 		case srv != nil && n.name == "root" && len(n.args) == 1 && srv.root == "":

@@ -211,3 +211,11 @@ func TestAppCandidatesJSON(t *testing.T) {
 		t.Fatalf("got %s", data)
 	}
 }
+
+// 前回の探索が終わっていない（Discover が nil）ときは、app_candidates を null で送る（送り先は前の候補を残す）
+func TestAppCandidatesNull(t *testing.T) {
+	data, _ := json.Marshal(Inventory{AppCandidates: nil})
+	if !strings.Contains(string(data), `"app_candidates":null`) {
+		t.Fatalf("got %s", data)
+	}
+}

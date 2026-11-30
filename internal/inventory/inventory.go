@@ -38,7 +38,7 @@ type Inventory struct {
 	// 空の指定なら空の配列を送る（読むのをやめたことが分かるよう、ポインタにする）。
 	Applications *[]apps.Application `json:"applications,omitempty"`
 	// AppCandidates は、アプリケーションのディレクトリの候補（Web サーバーの設定・よくある場所から見つけたもの）。
-	// いつも送る（1件も無いとき・探せなかったときは空の配列）。
+	// いつも送る（1件も無いときは空の配列。前回の探索が終わっていないときは null＝送り先は前の候補を残す）。
 	AppCandidates []apps.Candidate `json:"app_candidates"`
 	// SSH は、sshd の設定（ログインに関わるもの）。Reboot は、再起動を待っている更新。どちらも、いつも送る（古い版には無い）
 	SSH    *sshd.Status   `json:"ssh,omitempty"`
@@ -108,9 +108,8 @@ func (c *Collector) Collect(ctx context.Context) Inventory {
 	inv.Reboot = (&reboot.Collector{Root: c.Root, Run: c.Run, LookPath: c.LookPath}).Collect(ctx, inv.OSRelease.ID, inv.OSRelease.IDLike)
 	inv.AppCandidates = []apps.Candidate{}
 	if c.Candidates != nil {
-		if list := c.Candidates.Discover(ctx); list != nil {
-			inv.AppCandidates = list
-		}
+		// 前回の探索が終わっていなければ nil（null を送り、送り先は前の候補を残す）
+		inv.AppCandidates = c.Candidates.Discover(ctx)
 	}
 
 	return inv

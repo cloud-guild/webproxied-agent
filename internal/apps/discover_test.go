@@ -304,3 +304,38 @@ func TestNginxTokens(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// 前回の探索がまだ終わっていなければ、探さずに nil を返す（送り先は前の候補を残す）
+func TestDiscoverStillRunning(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "var/www/a/composer.lock"), "")
+	d := &Discoverer{Root: root, Timeout: time.Second, running: make(chan struct{})}
+	if got := d.Discover(context.Background()); got != nil {
+		t.Fatalf("nil にしない: %+v", got)
+	}
+	// 終われば、また探す
+	close(d.running)
+	if got := d.Discover(context.Background()); len(got) != 1 || got[0].Path != "/var/www/a" {
+		t.Fatalf("unexpected: %+v", got)
+	}
+}
+
+// server の直下に root が無いときだけ、location / の直下の root を使う（ほかの location・if の中は読まない）
+func TestDiscoverNginxLocationRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "etc/nginx/nginx.conf"), `http {
+		server { server_name loc.example.com; location / { root /opt/loc/public; } }
+		server { server_name both.example.com; root /opt/server; location / { root /opt/ignored; } }
+		server { server_name other.example.com; location /app { root /opt/other; } location = / { root /opt/exact; } if ($x) { root /opt/if; } }
+	}`)
+	for _, dir := range []string{"loc", "server", "ignored", "other", "exact", "if"} {
+		write(t, filepath.Join(root, "opt", dir, "composer.lock"), "")
+	}
+	var got []string
+	for _, c := range discover(t, root) {
+		got = append(got, c.Path+"="+strings.Join(c.ServerNames, ","))
+	}
+	if want := []string{"/opt/loc=loc.example.com", "/opt/server=both.example.com"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
