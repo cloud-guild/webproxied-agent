@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -39,5 +40,62 @@ func TestInventorySchedule(t *testing.T) {
 	s.failed(now)
 	if s.backoff != minInventoryInterval {
 		t.Fatalf("送れた後の失敗で、間隔を最初からにしない: %s", s.backoff)
+	}
+}
+
+func TestUpdateCheck(t *testing.T) {
+	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+
+	// 依頼が無ければ、間隔ごとに確かめる
+	u := &updateCheck{local: true, app: true, last: now}
+	if check, _ := u.due(now.Add(updateInterval-time.Second), ""); check {
+		t.Fatal("間隔より前に確かめた")
+	}
+	if check, requested := u.due(now.Add(updateInterval), ""); !check || requested {
+		t.Fatal("間隔ごとに確かめない")
+	}
+
+	// 依頼があれば、間隔によらず、すぐに1回だけ確かめる
+	now = now.Add(updateInterval + time.Minute)
+	if check, requested := u.due(now, "20261130T090512-3f9a"); !check || !requested {
+		t.Fatal("依頼で確かめない")
+	}
+	if check, _ := u.due(now.Add(time.Minute), "20261130T090512-3f9a"); check {
+		t.Fatal("同じ依頼で、もう一度確かめた")
+	}
+	// 依頼の後は、通常の間隔を数え直す
+	if check, _ := u.due(now.Add(updateInterval-time.Second), "20261130T090512-3f9a"); check {
+		t.Fatal("依頼の直後に、間隔の確認もした")
+	}
+	// 違う値の依頼は、また確かめる
+	if check, requested := u.due(now.Add(2*time.Minute), "20261130T100000-aaaa"); !check || !requested {
+		t.Fatal("新しい依頼で確かめない")
+	}
+
+	// 画面で自動更新をオフにしていても、依頼があれば確かめる（間隔ごとには確かめない）
+	off := &updateCheck{local: true, app: false, last: now.Add(-48 * time.Hour)}
+	if check, _ := off.due(now, ""); check {
+		t.Fatal("画面でオフなのに、間隔で確かめた")
+	}
+	if check, requested := off.due(now, "req-1"); !check || !requested {
+		t.Fatal("画面でオフのとき、依頼で確かめない")
+	}
+
+	// 設定ファイルで止めていれば、依頼があっても確かめない
+	local := &updateCheck{local: false, app: true, last: now.Add(-48 * time.Hour)}
+	for _, req := range []string{"", "req-1", "req-2"} {
+		if check, _ := local.due(now, req); check {
+			t.Fatalf("設定ファイルで止めているのに確かめた（依頼 %q）", req)
+		}
+	}
+}
+
+func TestShort(t *testing.T) {
+	if short("abc") != "abc" {
+		t.Fatal("短い値を変えた")
+	}
+	long := strings.Repeat("x", maxUpdateRequest+10)
+	if got := short(long); got != strings.Repeat("x", maxUpdateRequest)+"…" {
+		t.Fatalf("長い値を切らない: %q", got)
 	}
 }
