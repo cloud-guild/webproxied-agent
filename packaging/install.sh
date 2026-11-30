@@ -579,14 +579,14 @@ read_sshd() {
 sshd_hint() {
     [ "$SSH_HINT" = "1" ] || return 0
     echo
-    echo "注意: ${AGENT_USER} のユーザーが、sshd の設定（${SSHD_CONFIG} など）を読めないため、WebProxiedの画面で、SSHの設定は「確認できず」になります。"
+    echo "注意: webproxied-agent のユーザーが、sshd の設定（${SSHD_CONFIG} など）を読めないため、WebProxiedの画面で、SSHの設定は「確認できず」になります。"
     echo "読めるようにするには（任意）、次を実行してください。読み取りだけを足します（書き込みや、ほかのファイルの読み取りは増えません）。"
-    echo "  sudo setfacl -m u:${AGENT_USER}:r ${SSHD_CONFIG}"
+    echo "  sudo setfacl -m u:webproxied-agent:r ${SSHD_CONFIG}"
     if [ -d "$SSHD_CONFIG.d" ]; then
-        echo "  sudo setfacl -m u:${AGENT_USER}:rx ${SSHD_CONFIG}.d"
-        echo "  sudo setfacl -m u:${AGENT_USER}:r ${SSHD_CONFIG}.d/*.conf"
+        echo "  sudo setfacl -m u:webproxied-agent:rx ${SSHD_CONFIG}.d"
+        echo "  sudo setfacl -m u:webproxied-agent:r ${SSHD_CONFIG}.d/*.conf"
     fi
-    echo "  sudo systemctl restart ${AGENT_USER}    # すぐに画面へ反映する"
+    echo "  sudo systemctl restart webproxied-agent    # すぐに画面へ反映する"
     if ! have_acl_tools; then
         echo "  （setfacl が無いときは、先に acl のパッケージを入れてください）"
     fi
