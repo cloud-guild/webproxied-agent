@@ -27,9 +27,9 @@ func TestParseComposerLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Package{
-		{"packagist", "laravel/framework", "11.31.0", true, false},
-		{"packagist", "phpunit/phpunit", "11.4.3", true, true},
-		{"packagist", "symfony/console", "7.1.6", false, false},
+		{"packagist", "laravel/framework", "11.31.0", true, false, false},
+		{"packagist", "phpunit/phpunit", "11.4.3", true, true, false},
+		{"packagist", "symfony/console", "7.1.6", false, false, false},
 	}
 	if !reflect.DeepEqual(sorted(got), want) {
 		t.Fatalf("unexpected: %+v", got)
@@ -63,12 +63,12 @@ func TestParsePackageLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Package{
-		{"npm", "@vue/shared", "3.5.12", false, false},
-		{"npm", "esbuild", "0.21.5", false, true},
-		{"npm", "string-width", "4.2.3", true, false},
-		{"npm", "typescript", "5.6.3", true, true},
-		{"npm", "vite", "5.4.10", true, true},
-		{"npm", "vue", "3.5.12", true, false},
+		{"npm", "@vue/shared", "3.5.12", false, false, false},
+		{"npm", "esbuild", "0.21.5", false, true, false},
+		{"npm", "string-width", "4.2.3", true, false, false},
+		{"npm", "typescript", "5.6.3", true, true, false},
+		{"npm", "vite", "5.4.10", true, true, false},
+		{"npm", "vue", "3.5.12", true, false, false},
 	}
 	if !reflect.DeepEqual(sorted(got), want) {
 		t.Fatalf("unexpected: %+v", got)
@@ -108,10 +108,10 @@ vue@^3.5.0:
 		t.Fatal(err)
 	}
 	want := []Package{
-		{"npm", "@babel/code-frame", "7.26.2", false, false},
-		{"npm", "lodash", "4.17.21", true, true},
-		{"npm", "string-width", "4.2.3", true, false},
-		{"npm", "vue", "3.5.12", true, false},
+		{"npm", "@babel/code-frame", "7.26.2", false, false, false},
+		{"npm", "lodash", "4.17.21", true, true, false},
+		{"npm", "string-width", "4.2.3", true, false, false},
+		{"npm", "vue", "3.5.12", true, false, false},
 	}
 	if !reflect.DeepEqual(sorted(got), want) {
 		t.Fatalf("unexpected: %+v", got)
@@ -164,10 +164,10 @@ __metadata:
 		t.Fatal(err)
 	}
 	want := []Package{
-		{"npm", "@babel/code-frame", "7.26.2", false, false},
-		{"npm", "string-width", "4.2.3", true, false},
-		{"npm", "typescript", "5.6.3", true, true},
-		{"npm", "vue", "3.5.12", true, false},
+		{"npm", "@babel/code-frame", "7.26.2", false, false, false},
+		{"npm", "string-width", "4.2.3", true, false, false},
+		{"npm", "typescript", "5.6.3", true, true, false},
+		{"npm", "vue", "3.5.12", true, false, false},
 	}
 	if !reflect.DeepEqual(sorted(got), want) {
 		t.Fatalf("unexpected: %+v", got)
@@ -225,10 +225,10 @@ packages:
 		t.Fatal(err)
 	}
 	want := []Package{
-		{"npm", "@babel/parser", "7.22.10", false, false},
-		{"npm", "from-git", "1.2.0", false, false},
-		{"npm", "vite", "4.4.9", true, true},
-		{"npm", "vue", "3.3.4", true, false},
+		{"npm", "@babel/parser", "7.22.10", false, false, false},
+		{"npm", "from-git", "1.2.0", false, false, false},
+		{"npm", "vite", "4.4.9", true, true, false},
+		{"npm", "vue", "3.3.4", true, false, false},
 	}
 	if !reflect.DeepEqual(sorted(got), want) {
 		t.Fatalf("unexpected: %+v", got)
@@ -296,11 +296,11 @@ snapshots:
 		t.Fatal(err)
 	}
 	want := []Package{
-		{"npm", "@babel/parser", "7.26.2", false, false},
-		{"npm", "string-width", "4.2.3", true, false},
-		{"npm", "tarball-pkg", "1.0.0", false, false},
-		{"npm", "typescript", "5.6.3", true, true},
-		{"npm", "vue", "3.5.12", true, false},
+		{"npm", "@babel/parser", "7.26.2", false, false, false},
+		{"npm", "string-width", "4.2.3", true, false, false},
+		{"npm", "tarball-pkg", "1.0.0", false, false, false},
+		{"npm", "typescript", "5.6.3", true, true, false},
+		{"npm", "vue", "3.5.12", true, false, false},
 	}
 	if !reflect.DeepEqual(sorted(got), want) {
 		t.Fatalf("unexpected: %+v", got)
@@ -352,10 +352,10 @@ express@^4.21.0:
 		t.Fatal(err)
 	}
 	want := []Package{
-		{"npm", "debug", "2.6.9", false, false},
-		{"npm", "debug", "4.3.7", true, true},
-		{"npm", "express", "4.21.1", true, false},
-		{"npm", "string-width", "4.2.3", true, false},
+		{"npm", "debug", "2.6.9", false, false, false},
+		{"npm", "debug", "4.3.7", true, true, false},
+		{"npm", "express", "4.21.1", true, false, false},
+		{"npm", "string-width", "4.2.3", true, false, false},
 	}
 	if !reflect.DeepEqual(sorted(got), want) {
 		t.Fatalf("yarn: %+v", got)

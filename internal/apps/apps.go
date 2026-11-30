@@ -44,6 +44,8 @@ type Application struct {
 	Sources   []string  `json:"sources"`
 	Truncated bool      `json:"truncated"`
 	Packages  []Package `json:"packages"`
+	// WordPress は、WordPress と判断したときだけ、プラグイン・mu-plugins・テーマのディレクトリを読めたか。
+	WordPress *WordPress `json:"wordpress,omitempty"`
 }
 
 // Package は、アプリケーションのパッケージ。
@@ -56,6 +58,8 @@ type Package struct {
 	Direct bool `json:"direct"`
 	// Dev は、開発のときだけの依存か。
 	Dev bool `json:"dev"`
+	// MustUse は、WordPress の mu-plugins（wp-content/mu-plugins の直下の .php）か。
+	MustUse bool `json:"must_use,omitempty"`
 }
 
 // ValidDirectory は、アプリが指定したディレクトリのパスとして正しいか（絶対パス・.. を含まない・制御文字なし・512文字まで）。
@@ -278,9 +282,11 @@ func collectDir(path string) Application {
 		}
 	}
 
-	if list, found := d.wordpress(record); found {
+	list, found, wp := d.wordpress(record)
+	if found {
 		add("wordpress", list)
 	}
+	app.WordPress = wp
 
 	app.Packages, app.Truncated = finish(pkgs, MaxPackagesPerApp)
 	if first != "" {
@@ -292,7 +298,11 @@ func collectDir(path string) Application {
 
 // finish は、値を整え（制御文字を除き、長さで切る）、同じものを1つにまとめ、上限までにする（直接の依存を先に残す）。
 func finish(pkgs []Package, limit int) ([]Package, bool) {
-	merged := map[[3]string]*Package{}
+	type key struct {
+		ecosystem, name, version string
+		mustUse                  bool
+	}
+	merged := map[key]*Package{}
 	var list []*Package
 	for _, p := range pkgs {
 		p.Name = clean(p.Name, maxNameLength)
@@ -300,15 +310,15 @@ func finish(pkgs []Package, limit int) ([]Package, bool) {
 		if p.Name == "" {
 			continue
 		}
-		key := [3]string{p.Ecosystem, p.Name, p.Version}
-		if m, ok := merged[key]; ok {
+		k := key{p.Ecosystem, p.Name, p.Version, p.MustUse}
+		if m, ok := merged[k]; ok {
 			// どこかで直接の依存なら直接、どこかで本番の依存なら本番
 			m.Direct = m.Direct || p.Direct
 			m.Dev = m.Dev && p.Dev
 			continue
 		}
 		q := p
-		merged[key] = &q
+		merged[k] = &q
 		list = append(list, &q)
 	}
 
@@ -319,7 +329,10 @@ func finish(pkgs []Package, limit int) ([]Package, bool) {
 		if a.Name != b.Name {
 			return a.Name < b.Name
 		}
-		return a.Version < b.Version
+		if a.Version != b.Version {
+			return a.Version < b.Version
+		}
+		return !a.MustUse && b.MustUse
 	}
 
 	truncated := false

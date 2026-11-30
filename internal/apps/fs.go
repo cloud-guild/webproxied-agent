@@ -152,11 +152,15 @@ func (d appDir) list(rel string, limit int, keep func(name string, e fs.DirEntry
 				names = append(names, e.Name())
 			}
 		}
-		if errors.Is(err, io.EOF) || len(entries) == 0 {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
+			// 読めないとき（ディレクトリでないものを含む）は、空のディレクトリとしない
 			return nil, err
+		}
+		if len(entries) == 0 {
+			break
 		}
 	}
 	sort.Strings(names)
