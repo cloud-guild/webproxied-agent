@@ -5,12 +5,16 @@
 # 入れ直しで、同じ送り先のトークンが設定にあれば、何も入れずにEnterで、そのトークンを使い続ける（端末が無いときも、使い続ける）。
 # 実行ファイルは GitHub Releases から取得し、当社の署名（ed25519）を検証してから入れる（OpenSSL 3.0以降が必要。openssl・openssl3 を探す）。
 # アクセスログ（5xxの割合）を読めるよう、Webサーバーのログのディレクトリ（/var/log/nginx・apache2・httpd のうち、あるもの）に、
-# エージェントのユーザーの読み取りだけを ACL で足す（ほかのログ・書き込みは増えない）。setfacl が無ければ、何も足さずに案内する。
+# エージェントのユーザーの読み取りだけを ACL で足す（ほかのログ・書き込みは増えない）。
+# SSHの設定（/etc/ssh/sshd_config・sshd_config.d と、その中の *.conf）を、エージェントのユーザーが読めないとき（RHEL系の既定の権限）も、
+# 読めないものにだけ、読み取りの ACL を足す（sshd_config.d には、後から足したファイルにも引き継ぐデフォルトACLも足す）。
+# 管理者がすでにエージェントのユーザーの ACL を付けているものは変えない。足したものは agent.conf に記録し、入れ直し・削除のときに、それを外す。
+# setfacl・getfacl が無ければ、acl のパッケージを入れる（dnf・yum・apt-get・apk。入れられなくても導入は続け、何も足さずに案内する）。
 # オプション:
 #   --api-url <URL>          送り先（既定は https://webproxied.com）。http:// は、開発環境（localhost・プライベートIP・.test など）だけ許す
 #   --token-file <ファイル>  トークンをファイルで渡す（端末の無い環境）
 #   --version <vX.Y.Z>       入れる版（既定は最新）
-#   --uninstall              エージェントを削除する（サービス・ファイル・ユーザーと、足したログの読み取り）
+#   --uninstall              エージェントを削除する（サービス・ファイル・ユーザーと、足したログ・SSHの設定の読み取り。acl のパッケージは残す）
 set -eu
 
 # 途中までしか取得できなかったスクリプトを実行しないよう、全体を関数にして最後に呼ぶ
@@ -26,6 +30,8 @@ CONFIG_DIR="/etc/webproxied-agent"
 AGENT_USER="webproxied-agent"
 # 読み取りを足す、Webサーバーのログのディレクトリ（空白を含まない）
 LOG_DIRS="/var/log/nginx /var/log/apache2 /var/log/httpd"
+# 読み取りを足す、SSHの設定（sshd_config.d と、その中の *.conf も）
+SSHD_CONFIG="/etc/ssh/sshd_config"
 
 # 署名を検証する公開鍵（scripts/gen-key.sh の出力のPEM）。internal/update/keys/release.pub と同じ鍵。
 PUBLIC_KEY_PEM="-----BEGIN PUBLIC KEY-----
@@ -48,8 +54,10 @@ fail() { echo "エラー: $*" >&2; exit 1; }
 
 # 前にこのスクリプトが足したもの（入れ直し・削除のときに、それだけを外す）
 LOG_ACL_BEFORE=""
+SSH_ACL_BEFORE=""
 if [ -r "$CONFIG_DIR/agent.conf" ]; then
     LOG_ACL_BEFORE="$(sed -n 's/^LOG_ACL_DIRS=//p' "$CONFIG_DIR/agent.conf" | tail -n 1 | tr -d "\"'\r")"
+    SSH_ACL_BEFORE="$(sed -n 's/^SSH_ACL_PATHS=//p' "$CONFIG_DIR/agent.conf" | tail -n 1 | tr -d "\"'\r")"
 fi
 
 if [ "$UNINSTALL" = "1" ]; then
@@ -162,8 +170,11 @@ if ! id webproxied-agent >/dev/null 2>&1; then
         || useradd -r -M -d "$PREFIX" -s /sbin/nologin -g webproxied-agent webproxied-agent
 fi
 
-# アクセスログの読み取り（足したディレクトリは、agent.conf の LOG_ACL_DIRS に記録する）
+# アクセスログ・SSHの設定の読み取り（足したものは、agent.conf の LOG_ACL_DIRS・SSH_ACL_PATHS に記録する）。
+# サービスを起動する前に足すため、起動したエージェントは、すぐに読める
+ensure_acl_tools
 read_logs
+read_sshd
 
 # 実行ファイルは、自動更新で置き換えられるよう、エージェントのユーザーが書ける場所に置く
 install -d -o webproxied-agent -g webproxied-agent -m 0755 "$PREFIX"
@@ -181,6 +192,8 @@ AUTO_UPDATE=true
 ALLOW_INSECURE_HTTP=${ALLOW_INSECURE_HTTP}
 # アクセスログを読めるよう、このスクリプトが読み取りの ACL を足したディレクトリ（入れ直し・削除のときに、これだけを外す）
 LOG_ACL_DIRS=${LOG_ACL_DIRS}
+# SSHの設定を読めるよう、このスクリプトが読み取りの ACL を足したファイル・ディレクトリ（入れ直し・削除のときに、これだけを外す）
+SSH_ACL_PATHS=${SSH_ACL_PATHS}
 CONF
 chgrp webproxied-agent "$CONFIG_DIR/agent.conf"
 chmod 0640 "$CONFIG_DIR/agent.conf"
@@ -237,6 +250,8 @@ systemctl enable webproxied-agent >/dev/null 2>&1
 systemctl restart webproxied-agent
 echo "導入しました。WebProxiedのサーバーの画面で、接続できたことを確認してください。"
 echo "$LOG_SUMMARY"
+[ -z "$SSH_SUMMARY" ] || echo "$SSH_SUMMARY"
+[ -z "$ACL_PKG_SUMMARY" ] || echo "$ACL_PKG_SUMMARY"
 
 sshd_hint
 }
@@ -246,13 +261,81 @@ has_acl() {
     getfacl -p --omit-header "$1" 2>/dev/null | grep -q "^\(default:\)\{0,1\}user:${AGENT_USER}:"
 }
 
-# remove_acl は、ディレクトリ（と中のファイル）から、エージェントのユーザーの ACL を外す。無くても止まらない。
+# remove_acl は、ディレクトリ（と中のファイル）から、エージェントのユーザーの ACL を外す（ほかの項目が無ければ、元の権限に戻す）。無くても止まらない。
 # シンボリックリンクは辿らない（-P）
 remove_acl() {
     [ -d "$1" ] || return 0
     command -v setfacl >/dev/null 2>&1 || return 0
     setfacl -R -P -x "u:${AGENT_USER}" "$1" 2>/dev/null || true
     setfacl -x "d:u:${AGENT_USER}" "$1" 2>/dev/null || true
+    find "$1" -xdev \( -type d -o -type f \) 2>/dev/null | while IFS= read -r f; do
+        tidy_acl "$f"
+    done
+}
+
+# tidy_acl は、ACL に名前の付いたユーザー・グループが残っていなければ、足したときにできた項目（マスク・デフォルトACL の基本の項目）を外し、
+# 元の権限（ACL の無い状態）に戻す。名前の付いた項目が残っていれば（管理者が足したもの）、それは残す。
+tidy_acl() {
+    command -v getfacl >/dev/null 2>&1 || return 0
+    acl="$(getfacl -p --omit-header "$1" 2>/dev/null)" || return 0
+    if ! printf '%s\n' "$acl" | grep -Eq '^(default:)?(user|group):[^:]+:'; then
+        setfacl -b "$1" 2>/dev/null || true
+    elif printf '%s\n' "$acl" | grep -q '^default:' && ! printf '%s\n' "$acl" | grep -Eq '^default:(user|group):[^:]+:'; then
+        # デフォルトACL に基本の項目しか残っていない（新しいファイルの権限を、元どおり umask で決めるため外す）
+        setfacl -k "$1" 2>/dev/null || true
+    fi
+}
+
+# have_acl_tools は、setfacl・getfacl があるか。
+have_acl_tools() {
+    command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1
+}
+
+# acl_needed は、ACL を足す・外すものがあるか（無ければ、acl のパッケージを入れない）。
+acl_needed() {
+    [ -z "$LOG_ACL_BEFORE$SSH_ACL_BEFORE" ] || return 0
+    for d in $LOG_DIRS; do
+        [ -d "$d" ] && ! [ -L "$d" ] && return 0
+    done
+    sshd_targets
+    [ -z "$SSHD_TARGETS" ] && return 1
+    # shellcheck disable=SC2086
+    ! agent_can_read $SSHD_TARGETS
+}
+
+# install_acl_pkg は、あるパッケージマネージャーで、acl のパッケージを入れる。
+install_acl_pkg() {
+    if command -v dnf >/dev/null 2>&1; then
+        dnf install -y -q --setopt=retries=2 --setopt=timeout=30 acl
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y -q --setopt=retries=2 --setopt=timeout=30 acl
+    elif command -v apt-get >/dev/null 2>&1; then
+        # パッケージの一覧が古い・無いときだけ、一覧を取り直す
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends acl \
+            || { DEBIAN_FRONTEND=noninteractive apt-get update -q \
+                && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends acl; }
+    elif command -v apk >/dev/null 2>&1; then
+        apk add --quiet --no-progress acl
+    else
+        echo "パッケージマネージャー（dnf・yum・apt-get・apk）が見つかりません"
+        return 1
+    fi
+}
+
+# ensure_acl_tools は、setfacl・getfacl が無く、足す・外すものがあるときに、acl のパッケージを入れる。
+# 入れられなくても、導入は止めない（ACL を足さずに、案内する）。結果を ACL_PKG_SUMMARY に入れる。
+ensure_acl_tools() {
+    ACL_PKG_SUMMARY=""
+    have_acl_tools && return 0
+    acl_needed || return 0
+    echo "acl のパッケージ（setfacl・getfacl）を入れています"
+    if install_acl_pkg > "$WORK/acl-install.log" 2>&1 && have_acl_tools; then
+        ACL_PKG_SUMMARY="acl のパッケージを入れました（setfacl・getfacl。アクセスログ・SSHの設定の読み取りを足すため。削除のときも残します）"
+    else
+        echo "注意: acl のパッケージを入れられませんでした。出力の最後:" >&2
+        tail -n 5 "$WORK/acl-install.log" | sed 's/^/  /' >&2 || true
+        ACL_PKG_SUMMARY="acl のパッケージを、自動では入れられませんでした（パッケージマネージャー・ネットワーク・リポジトリを確かめてください）。acl のパッケージを入れてから、実行し直すと、読み取りを足せます"
+    fi
 }
 
 # add_acl は、ディレクトリに読み取りと通過、中のファイルに読み取り、新しいファイルに引き継ぐデフォルトACL を足す。
@@ -344,14 +427,18 @@ dev_host() {
     return 1
 }
 
-# uninstall は、エージェントを削除する。ログのディレクトリからは、エージェントのユーザーの ACL を外す
-# （ユーザーを消すと、残った ACL は意味を持たないため、記録に無いものも外す）。
+# uninstall は、エージェントを削除する。ログのディレクトリ・SSHの設定からは、エージェントのユーザーの ACL を外す
+# （ユーザーを消すと、残った ACL は意味を持たないため、記録に無いものも外す）。acl のパッケージは残す。
 uninstall() {
     if command -v systemctl >/dev/null 2>&1; then
         systemctl disable --now webproxied-agent >/dev/null 2>&1 || true
     fi
     for d in $LOG_DIRS $LOG_ACL_BEFORE; do
         remove_acl "$d"
+    done
+    sshd_targets
+    for p in $SSHD_TARGETS $SSH_ACL_BEFORE; do
+        remove_path_acl "$p"
     done
     rm -rf "$PREFIX" "$CONFIG_DIR" /etc/systemd/system/webproxied-agent.service
     if command -v systemctl >/dev/null 2>&1; then
@@ -361,52 +448,149 @@ uninstall() {
         userdel "$AGENT_USER" 2>/dev/null || true
     fi
     getent group "$AGENT_USER" >/dev/null 2>&1 && { groupdel "$AGENT_USER" 2>/dev/null || true; }
-    echo "削除しました（サービス・${PREFIX}・${CONFIG_DIR}・ユーザー ${AGENT_USER}・ログのディレクトリの読み取り）"
+    echo "削除しました（サービス・${PREFIX}・${CONFIG_DIR}・ユーザー ${AGENT_USER}・ログのディレクトリとSSHの設定の読み取り）"
 }
 
-# sshd の設定を、エージェントのユーザーが読めないとき（RHEL系の既定の権限）に、読めるようにする手順を案内する。
-# 権限は変えない（変えるかは、サーバーの管理者が決める）
-sshd_hint() {
-    SSHD_CONFIG="/etc/ssh/sshd_config"
-    [ -f "$SSHD_CONFIG" ] || return 0
-    command -v runuser >/dev/null 2>&1 || return 0
+# agent_can_read は、エージェントのユーザーが、すべて読めるか（ディレクトリは、一覧と通過も要る）。
+# 名前は sshd_targets が選んだもの（空白・引用符を含まない）だけを渡す。
+agent_can_read() {
+    script=""
+    for f; do
+        script="${script}[ -r '$f' ] || exit 1; if [ -d '$f' ]; then [ -x '$f' ] || exit 1; fi; "
+    done
+    script="${script}exit 0"
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u "$AGENT_USER" -- /bin/sh -c "$script" 2>/dev/null
+    else
+        su -s /bin/sh -c "$script" "$AGENT_USER" 2>/dev/null
+    fi
+}
 
-    # 読むファイルを root で並べてから、エージェントのユーザーで読めるかを確かめる（ディレクトリは、一覧と通過も要る）
-    set -- "$SSHD_CONFIG"
-    HAS_DIR=0
-    HAS_CONF=0
-    if [ -d "$SSHD_CONFIG.d" ]; then
-        HAS_DIR=1
-        set -- "$@" "$SSHD_CONFIG.d"
+# sshd_targets は、読み取りを足す候補（sshd_config・sshd_config.d・その中の *.conf。この順）を SSHD_TARGETS に入れる。
+# シンボリックリンクと、空白・引用符を含む名前は、触らない。
+sshd_targets() {
+    SSHD_TARGETS=""
+    [ -f "$SSHD_CONFIG" ] && ! [ -L "$SSHD_CONFIG" ] || return 0
+    SSHD_TARGETS="$SSHD_CONFIG"
+    if [ -d "$SSHD_CONFIG.d" ] && ! [ -L "$SSHD_CONFIG.d" ]; then
+        SSHD_TARGETS="$SSHD_TARGETS $SSHD_CONFIG.d"
         for f in "$SSHD_CONFIG.d"/*.conf; do
-            [ -f "$f" ] || continue
-            HAS_CONF=1
-            set -- "$@" "$f"
+            if ! [ -f "$f" ] || [ -L "$f" ]; then
+                continue
+            fi
+            case "$f" in *[[:space:]\'\"]*) continue ;; esac
+            SSHD_TARGETS="$SSHD_TARGETS $f"
         done
     fi
-    if runuser -u webproxied-agent -- /bin/sh -c '
-        for f; do
-            [ -r "$f" ] || exit 1
-            if [ -d "$f" ]; then [ -x "$f" ] || exit 1; fi
-        done' sh "$@" 2>/dev/null; then
+}
+
+# add_path_acl は、ファイルに読み取り、ディレクトリに読み取りと通過と、新しいファイルに引き継ぐデフォルトACL を足す。
+add_path_acl() {
+    if [ -d "$1" ]; then
+        setfacl -m "u:${AGENT_USER}:rx" "$1" && setfacl -d -m "u:${AGENT_USER}:r" "$1"
+    else
+        setfacl -m "u:${AGENT_USER}:r" "$1"
+    fi
+}
+
+# remove_path_acl は、ファイル・ディレクトリから、エージェントのユーザーの ACL を外す（ほかの項目が無ければ、元の権限に戻す）。無くても止まらない。
+remove_path_acl() {
+    [ -e "$1" ] && ! [ -L "$1" ] || return 0
+    command -v setfacl >/dev/null 2>&1 || return 0
+    setfacl -x "u:${AGENT_USER}" "$1" 2>/dev/null || true
+    if [ -d "$1" ]; then
+        setfacl -x "d:u:${AGENT_USER}" "$1" 2>/dev/null || true
+    fi
+    tidy_acl "$1"
+}
+
+# read_sshd は、SSHの設定を、エージェントのユーザーが読めないときに、読めないものにだけ読み取りの ACL を足す。
+# 前にこのスクリプトが足したもの（SSH_ACL_BEFORE）は、一度外してから確かめ直す（今は読めるなら、足さない）。
+# 管理者が足した ACL は、触らない。結果を SSH_ACL_PATHS・SSH_SUMMARY・SSH_HINT に入れる。
+read_sshd() {
+    SSH_ACL_PATHS=""
+    SSH_SUMMARY=""
+    SSH_HINT=0
+    manual=""
+    sshd_targets
+
+    if ! have_acl_tools; then
+        # 足すことも外すこともできない。記録は残す（acl のパッケージを入れて実行し直したときに外せるよう）
+        for p in $SSH_ACL_BEFORE; do
+            [ -e "$p" ] && SSH_ACL_PATHS="${SSH_ACL_PATHS:+$SSH_ACL_PATHS }$p"
+        done
+        if [ -z "$SSHD_TARGETS" ]; then
+            SSH_SUMMARY="SSHの設定: sshd の設定ファイル（${SSHD_CONFIG}）が無いため、何も足していません"
+        # shellcheck disable=SC2086
+        elif agent_can_read $SSHD_TARGETS; then
+            SSH_SUMMARY="SSHの設定: ${AGENT_USER} のユーザーが読めるため、何も足していません"
+        else
+            SSH_HINT=1
+            SSH_SUMMARY="SSHの設定: ACL を使えないため、読み取りを足していません"
+        fi
         return 0
     fi
 
+    for p in $SSH_ACL_BEFORE; do
+        remove_path_acl "$p"
+    done
+    # sshd_config.d に前に足したデフォルトACL から引き継いだ、中のファイルの ACL も、このスクリプトが足したものとして扱う
+    if in_list "$SSHD_CONFIG.d" "$SSH_ACL_BEFORE"; then
+        for p in $SSHD_TARGETS; do
+            case "$p" in "$SSHD_CONFIG.d"/*) remove_path_acl "$p" ;; esac
+        done
+    fi
+    if [ -z "$SSHD_TARGETS" ]; then
+        SSH_SUMMARY="SSHの設定: sshd の設定ファイル（${SSHD_CONFIG}）が無いため、何も足していません"
+        return 0
+    fi
+
+    for p in $SSHD_TARGETS; do
+        if has_acl "$p"; then
+            # 管理者が足したもの
+            manual="${manual:+$manual }$p"
+            continue
+        fi
+        agent_can_read "$p" && continue
+        if add_path_acl "$p" 2>/dev/null; then
+            SSH_ACL_PATHS="${SSH_ACL_PATHS:+$SSH_ACL_PATHS }$p"
+        else
+            # ACL が使えないファイルシステムなど。足しかけたものを戻す
+            remove_path_acl "$p"
+        fi
+    done
+
+    # 足した後に、読めるかを確かめる
+    # shellcheck disable=SC2086
+    agent_can_read $SSHD_TARGETS || SSH_HINT=1
+
+    if [ -n "$SSH_ACL_PATHS" ]; then
+        SSH_SUMMARY="SSHの設定: ${SSH_ACL_PATHS} に、読み取りだけを足しました（ACL）。openssh-server の更新でファイルが置き換わると、足した読み取りが消えることがあります。そのとき（画面のSSHの設定が「確認できず」になったとき）は、導入のコマンドを実行し直してください"
+    elif [ "$SSH_HINT" = "0" ] && [ -z "$manual" ]; then
+        SSH_SUMMARY="SSHの設定: ${AGENT_USER} のユーザーが読めるため、何も足していません"
+    fi
+    if [ -n "$manual" ]; then
+        SSH_SUMMARY="${SSH_SUMMARY:+$SSH_SUMMARY
+}SSHの設定: ${manual} は、すでに ${AGENT_USER} の ACL があるため、変えていません"
+    fi
+}
+
+# sshd_hint は、読み取りを自動で足せず、エージェントのユーザーが SSHの設定を読めないときだけ、手で足す手順を案内する。
+sshd_hint() {
+    [ "$SSH_HINT" = "1" ] || return 0
     echo
-    echo "注意: webproxied-agent のユーザーが、sshd の設定（${SSHD_CONFIG} など）を読めないため、WebProxiedの画面で、SSHの設定は「確認できず」になります。"
+    echo "注意: ${AGENT_USER} のユーザーが、sshd の設定（${SSHD_CONFIG} など）を読めないため、WebProxiedの画面で、SSHの設定は「確認できず」になります。"
     echo "読めるようにするには（任意）、次を実行してください。読み取りだけを足します（書き込みや、ほかのファイルの読み取りは増えません）。"
-    echo "  sudo setfacl -m u:webproxied-agent:r ${SSHD_CONFIG}"
-    if [ "$HAS_DIR" = "1" ]; then
-        echo "  sudo setfacl -m u:webproxied-agent:rx ${SSHD_CONFIG}.d"
+    echo "  sudo setfacl -m u:${AGENT_USER}:r ${SSHD_CONFIG}"
+    if [ -d "$SSHD_CONFIG.d" ]; then
+        echo "  sudo setfacl -m u:${AGENT_USER}:rx ${SSHD_CONFIG}.d"
+        echo "  sudo setfacl -m u:${AGENT_USER}:r ${SSHD_CONFIG}.d/*.conf"
     fi
-    if [ "$HAS_CONF" = "1" ]; then
-        echo "  sudo setfacl -m u:webproxied-agent:r ${SSHD_CONFIG}.d/*.conf"
-    fi
-    echo "  sudo systemctl restart webproxied-agent    # すぐに画面へ反映する"
-    if ! command -v setfacl >/dev/null 2>&1; then
+    echo "  sudo systemctl restart ${AGENT_USER}    # すぐに画面へ反映する"
+    if ! have_acl_tools; then
         echo "  （setfacl が無いときは、先に acl のパッケージを入れてください）"
     fi
-    echo "openssh-server を更新すると、足した読み取りは消えます。更新の後と、${SSHD_CONFIG}.d にファイルを足した後は、もう一度実行してください。"
+    echo "openssh-server を更新すると、足した読み取りは消えることがあります。そのときと、${SSHD_CONFIG}.d にファイルを足した後は、もう一度実行してください。"
 }
 
 main "$@"

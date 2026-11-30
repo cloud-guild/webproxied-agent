@@ -18,6 +18,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh
 
 - 実行ファイルは GitHub Releases から取得し、当社の署名を検証してから入れます。
 - 入れ直し（版の更新・トークンの作り直し）も、同じコマンドです。トークンを聞かれたら、何も入れずにEnterで、今のトークンを使い続けます。
+- アクセスログ・SSHの設定を読めるよう、専用のユーザーに読み取りだけの権限（ACL）を足します（下の「読めないとき」）。`setfacl` が無ければ、`acl` のパッケージを入れます（dnf・yum・apt-get・apk。入れられなくても導入は続け、何も足さずに案内します）。
 - オプション：
   - `--token-file <ファイル>`：端末の無い環境（cloud-init・SSM Run Command・Ansibleなど）で、トークンをファイルで渡します。
   - `--api-url <URL>`：送り先を変えます（開発環境用）。`http://` は、localhost・プライベートIP・`.test` などの開発環境の送り先だけで使えます。トークンが暗号化されずに送られるため、注意してください。
@@ -28,7 +29,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh
 curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 ```
 
-サービス・ファイル・ユーザーと、導入で足したアクセスログの読み取りの権限を消します。
+サービス・ファイル・ユーザーと、導入で足したアクセスログ・SSHの設定の読み取りの権限を消します（`acl` のパッケージは残します）。
 
 ## 集める情報
 
@@ -47,7 +48,9 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 エージェントは専用のユーザーで動くため、そのユーザーが読めないものは「確認できず」になります。
 
 - **アクセスログ**：導入スクリプトが、nginx・Apache のログのディレクトリ（`/var/log/nginx`・`apache2`・`httpd`）に、読み取りだけの権限を足します。ほかの場所のログは、読み取りの権限を与えてください。
-- **SSHの設定（RHEL系）**：`/etc/ssh/sshd_config` などが root だけ読める権限のため、読めません。読めるようにするには、次を実行します（導入スクリプトも、読めないときに表示します）。
+- **SSHの設定（RHEL系）**：`/etc/ssh/sshd_config` などが root だけ読める権限のため、そのままでは読めません。導入スクリプトが、読めないもの（`sshd_config`・`sshd_config.d` と、その中の `*.conf`）にだけ、読み取りの権限を足します（`sshd_config.d` には、後から足したファイルに引き継ぐ権限も足します）。すでに `webproxied-agent` の ACL を付けているものは変えません。
+  - `openssh-server` を更新すると、ファイルの権限が戻り、読めなくなることがあります。WebProxiedの画面でSSHの設定が「確認できず」になったら、導入のコマンドを実行し直してください。
+  - 自動で足せなかったとき（`acl` のパッケージを入れられないなど）は、導入スクリプトが、次の手順を表示します。
 
   ```sh
   sudo setfacl -m u:webproxied-agent:r /etc/ssh/sshd_config
@@ -55,8 +58,6 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
   sudo setfacl -m u:webproxied-agent:r /etc/ssh/sshd_config.d/*.conf
   sudo systemctl restart webproxied-agent
   ```
-
-  `openssh-server` を更新したときと、`sshd_config.d` にファイルを足したときは、もう一度実行してください。
 - **アプリケーションのディレクトリ**：一般的な権限（ディレクトリ755・ファイル644）なら読めます。読めないときは、読むファイル（`composer.lock`・`package.json` など）と、そこまでのディレクトリにだけ権限を与えてください。`.env`・`wp-config.php` には与えないでください。
 
   ```sh
