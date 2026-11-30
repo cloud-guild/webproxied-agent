@@ -1,5 +1,6 @@
 // Package inventory は、分析のためのサーバーの情報（入っているパッケージ・ミドルウェアの版・サービスの一覧）を集める。
 // 読み取りだけを行い、実行するのは、このファイルと reboot に書いた決まったコマンドだけ。sshd の設定と、再起動を待っている更新も調べる。
+// アプリケーションのディレクトリの候補（apps.Discoverer）も探す。
 package inventory
 
 import (
@@ -36,6 +37,9 @@ type Inventory struct {
 	// Applications は、アプリが指定したディレクトリのアプリケーションのパッケージ。一度も指定されていなければ送らず（nil）、
 	// 空の指定なら空の配列を送る（読むのをやめたことが分かるよう、ポインタにする）。
 	Applications *[]apps.Application `json:"applications,omitempty"`
+	// AppCandidates は、アプリケーションのディレクトリの候補（Web サーバーの設定・よくある場所から見つけたもの）。
+	// いつも送る（1件も無いとき・探せなかったときは空の配列）。
+	AppCandidates []apps.Candidate `json:"app_candidates"`
 	// SSH は、sshd の設定（ログインに関わるもの）。Reboot は、再起動を待っている更新。どちらも、いつも送る（古い版には無い）
 	SSH    *sshd.Status   `json:"ssh,omitempty"`
 	Reboot *reboot.Status `json:"reboot,omitempty"`
@@ -82,11 +86,13 @@ type Collector struct {
 	LookPath func(name string) (string, error)
 	// Glob は、決まった場所にある実行ファイルを探す（テストで差し替える）。
 	Glob func(pattern string) ([]string, error)
+	// Candidates は、アプリケーションのディレクトリの候補を探す（nil なら探さず、空の配列を送る）。
+	Candidates *apps.Discoverer
 }
 
 // New は、実際のサーバーを読むCollectorを作る。
 func New() *Collector {
-	return &Collector{Root: "/", Run: command.Run, LookPath: command.LookPath, Glob: filepath.Glob}
+	return &Collector{Root: "/", Run: command.Run, LookPath: command.LookPath, Glob: filepath.Glob, Candidates: apps.NewDiscoverer()}
 }
 
 // Collect は、サーバーの情報を集める。読めない項目は空のまま返す。
@@ -100,6 +106,12 @@ func (c *Collector) Collect(ctx context.Context) Inventory {
 	inv.Services = c.services(ctx)
 	inv.SSH = sshd.Collect(c.Root, c.has("sshd"))
 	inv.Reboot = (&reboot.Collector{Root: c.Root, Run: c.Run, LookPath: c.LookPath}).Collect(ctx, inv.OSRelease.ID, inv.OSRelease.IDLike)
+	inv.AppCandidates = []apps.Candidate{}
+	if c.Candidates != nil {
+		if list := c.Candidates.Discover(ctx); list != nil {
+			inv.AppCandidates = list
+		}
+	}
 
 	return inv
 }
