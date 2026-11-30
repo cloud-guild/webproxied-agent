@@ -48,7 +48,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-fail() { echo "エラー: $*" >&2; exit 1; }
+# fail は、エラーを出して止める。2つ目からの引数は、続きの行として字下げして出す（1行を短くするため）。
+fail() {
+    printf 'エラー: %s\n' "$1" >&2
+    shift
+    [ $# -eq 0 ] || printf '  %s\n' "$@" >&2
+    exit 1
+}
 
 [ "$(id -u)" = "0" ] || fail "root（sudo）で実行してください"
 
@@ -69,9 +75,11 @@ case "$API_URL" in
     https://*) ;;
     http://*)
         # http:// は、開発環境の送り先だけ許す（本番のURLを打ち間違えて、トークンを暗号化せずに送らないため）
-        dev_host "$API_URL" || fail "送り先（--api-url）は https:// で始まるURLにしてください（http:// は、localhost・プライベートIP・.test などの開発環境だけで使えます）"
+        dev_host "$API_URL" || fail "送り先（--api-url）は https:// で始まるURLにしてください" \
+            "（http:// は、localhost・プライベートIP・.test などの開発環境だけで使えます）"
         ALLOW_INSECURE_HTTP=true
-        echo "注意: 開発環境として http:// で接続します。トークンが暗号化されずに送られます。" >&2
+        echo "注意: 開発環境として http:// で接続します。" >&2
+        echo "  トークンが暗号化されずに送られます。" >&2
         ;;
     *) fail "送り先（--api-url）は https:// で始まるURLにしてください" ;;
 esac
@@ -86,7 +94,9 @@ for c in openssl openssl3; do
         break
     fi
 done
-[ -n "$OPENSSL" ] || fail "署名の検証に、OpenSSL 3.0以降が必要です（このサーバー: $(openssl version 2>/dev/null || echo 'openssl が無い')）。RHEL系 8 では、EPEL の openssl3 を入れてから、実行し直してください（sudo dnf install epel-release && sudo dnf install openssl3）。"
+[ -n "$OPENSSL" ] || fail "署名の検証に、OpenSSL 3.0以降が必要です（このサーバー: $(openssl version 2>/dev/null || echo 'openssl が無い')）。" \
+    "RHEL系 8 では、EPEL の openssl3 を入れてから、実行し直してください。" \
+    "  sudo dnf install epel-release && sudo dnf install openssl3"
 
 case "$(uname -s)" in Linux) ;; *) fail "Linuxだけに対応しています" ;; esac
 case "$(uname -m)" in
@@ -114,16 +124,22 @@ fi
 if [ -z "$TOKEN" ]; then
     # 端末の無い環境（cloud-init・SSM Run Command・Ansible・ptyの無いsudo）では、/dev/tty が読めても書き込めない
     if ! [ -r /dev/tty ] || ! ( : > /dev/tty ) 2>/dev/null; then
-        [ -n "$CURRENT_TOKEN" ] || fail "端末が無いため、トークンを入力できません（--token-file <ファイル> でトークンを渡してください）"
-        echo "端末が無いため、今の設定のトークンを使い続けます（新しいトークンにするときは、--token-file <ファイル> で渡してください）"
+        [ -n "$CURRENT_TOKEN" ] || fail "端末が無いため、トークンを入力できません" \
+            "（--token-file <ファイル> でトークンを渡してください）"
+        echo "端末が無いため、今の設定のトークンを使い続けます"
+        echo "（新しいトークンにするときは、--token-file <ファイル> で渡してください）"
         TOKEN="$CURRENT_TOKEN"
         TOKEN_REUSED=1
     else
+        # 説明の行と、入力の行（短いプロンプト）に分ける
         if [ -n "$CURRENT_TOKEN" ]; then
-            printf 'WebProxiedのサーバーの画面に表示されたトークンを貼り付けて、Enterを押してください（今のトークンを使い続けるときは、何も入れずにEnter）: ' > /dev/tty
+            printf '%s\n' "WebProxiedのサーバーの画面に表示されたトークンを貼り付けて、" \
+                "Enterを押してください（今のトークンを使い続けるときは、何も入れずにEnter）" > /dev/tty
         else
-            printf 'WebProxiedのサーバーの画面に表示されたトークンを貼り付けて、Enterを押してください: ' > /dev/tty
+            printf '%s\n' "WebProxiedのサーバーの画面に表示されたトークンを貼り付けて、" \
+                "Enterを押してください" > /dev/tty
         fi
+        printf 'トークン: ' > /dev/tty
         stty -echo < /dev/tty 2>/dev/null || true
         IFS= read -r TOKEN < /dev/tty || true
         stty echo < /dev/tty 2>/dev/null || true
@@ -155,7 +171,9 @@ curl -fsSL --proto '=https' -o "$WORK/checksums.txt.sig" "$BASE/checksums.txt.si
 
 printf '%s\n' "$PUBLIC_KEY_PEM" > "$WORK/release.pub.pem"
 if ! "$OPENSSL" pkeyutl -verify -pubin -inkey "$WORK/release.pub.pem" -rawin -in "$WORK/checksums.txt" -sigfile "$WORK/checksums.txt.sig" >/dev/null 2>&1; then
-    fail "署名を検証できませんでした。配布物が改ざんされている可能性があるため、導入を中止しました。WebProxiedのサポートへお問い合わせください。"
+    fail "署名を検証できませんでした。" \
+        "配布物が改ざんされている可能性があるため、導入を中止しました。" \
+        "WebProxiedのサポートへお問い合わせください。"
 fi
 echo "署名を検証しました"
 
@@ -234,26 +252,48 @@ UNIT
 systemctl daemon-reload
 
 echo "WebProxiedへ接続できるか確かめています"
-SEND_ERROR="WebProxiedへ送れませんでした。トークンとネットワーク（${API_URL} への接続）を確認してください"
-if [ "$TOKEN_REUSED" = "1" ]; then
-    # 画面でトークンを作り直していると、今の設定のトークンは無効になっている
-    SEND_ERROR="${SEND_ERROR}（今の設定のトークンを使い続けました。画面でトークンを作り直した場合は、新しいトークンを貼り付けて、実行し直してください）"
-fi
 if command -v runuser >/dev/null 2>&1; then
-    runuser -u webproxied-agent -- "$PREFIX/webproxied-agent" once || fail "$SEND_ERROR"
+    runuser -u webproxied-agent -- "$PREFIX/webproxied-agent" once || send_failed
 else
-    su -s /bin/sh webproxied-agent -c "$PREFIX/webproxied-agent once" || fail "$SEND_ERROR"
+    su -s /bin/sh webproxied-agent -c "$PREFIX/webproxied-agent once" || send_failed
 fi
 
 # 入れ直し（トークンの作り直し・版の更新）でも、新しい設定と実行ファイルで動くよう、再起動する
 systemctl enable webproxied-agent >/dev/null 2>&1
 systemctl restart webproxied-agent
 echo "導入しました。WebProxiedのサーバーの画面で、接続できたことを確認してください。"
-echo "$LOG_SUMMARY"
-[ -z "$SSH_SUMMARY" ] || echo "$SSH_SUMMARY"
-[ -z "$ACL_PKG_SUMMARY" ] || echo "$ACL_PKG_SUMMARY"
+summary
 
 sshd_hint
+}
+
+# send_failed は、WebProxiedへ送れなかったときに、確かめることを出して止める。
+send_failed() {
+    if [ "$TOKEN_REUSED" = "1" ]; then
+        # 画面でトークンを作り直していると、今の設定のトークンは無効になっている
+        fail "WebProxiedへ送れませんでした。" \
+            "トークンとネットワーク（${API_URL} への接続）を確認してください" \
+            "（今の設定のトークンを使い続けました。画面でトークンを作り直した場合は、" \
+            "新しいトークンを貼り付けて、実行し直してください）"
+    fi
+    fail "WebProxiedへ送れませんでした。" \
+        "トークンとネットワーク（${API_URL} への接続）を確認してください"
+}
+
+# summary は、導入の最後に、足したもの（アクセスログ・SSHの設定・acl のパッケージ）を、空行で区切って出す。
+summary() {
+    for s in "$LOG_SUMMARY" "$SSH_SUMMARY" "$ACL_PKG_SUMMARY"; do
+        [ -n "$s" ] || continue
+        echo
+        printf '%s\n' "$s"
+    done
+}
+
+# indent_list は、空白で区切った一覧を、1行に1つ、字下げして出す。
+indent_list() {
+    for p in $1; do
+        printf '  %s\n' "$p"
+    done
 }
 
 # has_acl は、ディレクトリに、エージェントのユーザーの ACL（ふつう・デフォルト）があるか。
@@ -343,11 +383,14 @@ ensure_acl_tools() {
     acl_needed || return 0
     echo "acl のパッケージ（setfacl・getfacl）を入れています"
     if install_acl_pkg > "$WORK/acl-install.log" 2>&1 && have_acl_tools; then
-        ACL_PKG_SUMMARY="acl のパッケージを入れました（setfacl・getfacl。アクセスログ・SSHの設定の読み取りを足すため。削除のときも残します）"
+        ACL_PKG_SUMMARY="acl のパッケージ: 入れました（setfacl・getfacl）
+  アクセスログ・SSHの設定の読み取りを足すため。削除のときも残します。"
     else
         echo "注意: acl のパッケージを入れられませんでした。出力の最後:" >&2
         tail -n 5 "$WORK/acl-install.log" | sed 's/^/  /' >&2 || true
-        ACL_PKG_SUMMARY="acl のパッケージを、自動では入れられませんでした（パッケージマネージャー・ネットワーク・リポジトリを確かめてください）。acl のパッケージを入れてから、実行し直すと、読み取りを足せます"
+        ACL_PKG_SUMMARY="acl のパッケージ: 自動では入れられませんでした
+  パッケージマネージャー・ネットワーク・リポジトリを確かめてください。
+  acl のパッケージを入れてから、実行し直すと、読み取りを足せます。"
     fi
 }
 
@@ -421,17 +464,21 @@ read_logs() {
     done
 
     if [ -n "$LOG_ACL_DIRS" ]; then
-        LOG_SUMMARY="アクセスログ: ${LOG_ACL_DIRS} に、読み取りだけを足しました（ACL）"
+        LOG_SUMMARY="アクセスログ: 次のディレクトリに、読み取りだけを足しました（ACL）
+$(indent_list "$LOG_ACL_DIRS")"
     elif [ "$NO_ACL" = "0" ] && [ -z "$MANUAL" ]; then
         LOG_SUMMARY="アクセスログ: Webサーバーのログのディレクトリが無いため、何も足していません"
     fi
     if [ -n "$MANUAL" ]; then
         LOG_SUMMARY="${LOG_SUMMARY:+$LOG_SUMMARY
-}アクセスログ: ${MANUAL} は、すでに ${AGENT_USER} の ACL があるため、変えていません"
+}アクセスログ: 次のディレクトリは、すでに ${AGENT_USER} の ACL があるため、変えていません
+$(indent_list "$MANUAL")"
     fi
     if [ "$NO_ACL" = "1" ]; then
         LOG_SUMMARY="${LOG_SUMMARY:+$LOG_SUMMARY
-}アクセスログ: ACL を使えないため、一部またはすべてに読み取りを足していません。アクセスログの5xxの監視を使うには、acl のパッケージを入れてから、実行し直してください"
+}アクセスログ: ACL を使えないため、一部またはすべてに読み取りを足していません。
+  アクセスログの5xxの監視を使うには、
+  acl のパッケージを入れてから、実行し直してください。"
     fi
 }
 
@@ -481,7 +528,12 @@ uninstall() {
         userdel "$AGENT_USER" 2>/dev/null || true
     fi
     getent group "$AGENT_USER" >/dev/null 2>&1 && { groupdel "$AGENT_USER" 2>/dev/null || true; }
-    echo "削除しました（サービス・${PREFIX}・${CONFIG_DIR}・ユーザー ${AGENT_USER}・ログのディレクトリとSSHの設定の読み取り）"
+    echo "削除しました:"
+    echo "  サービス"
+    echo "  ${PREFIX}"
+    echo "  ${CONFIG_DIR}"
+    echo "  ユーザー ${AGENT_USER}"
+    echo "  ログのディレクトリとSSHの設定の読み取り"
 }
 
 # agent_can_read は、エージェントのユーザーが、すべて読めるか（ディレクトリは、一覧と通過も要る）。
@@ -598,14 +650,23 @@ read_sshd() {
     agent_can_read $SSHD_TARGETS || SSH_HINT=1
 
     if [ -n "$SSH_ACL_PATHS" ]; then
-        SSH_SUMMARY="SSHの設定: ${SSH_ACL_PATHS} に、読み取りだけを足しました（ACL）。openssh-server の更新でファイルが置き換わると、足した読み取りが消えることがあります。そのとき（画面のSSHの設定が「確認できず」になったとき）は、導入のコマンドを実行し直してください
-SSHの設定: ACL を足すと、ls・stat で表示される権限が 0600 から 0640 のように変わります（実際にグループが読めるようにはなりません）。CIS・OpenSCAP などの「sshd_config の権限は 0600」の確認で指摘されて気になる場合は、--uninstall（または sudo setfacl -x u:webproxied-agent <ファイル>）で外せます（外すと、画面のSSHの設定は「確認できず」になります）"
+        SSH_SUMMARY="SSHの設定: 次のファイル・ディレクトリに、読み取りだけを足しました（ACL）
+$(indent_list "$SSH_ACL_PATHS")
+  ・openssh-server の更新でファイルが置き換わると、足した読み取りが消えることがあります。
+    そのとき（画面のSSHの設定が「確認できず」になったとき）は、
+    導入のコマンドを実行し直してください。
+  ・ACL を足すと、ls・stat で表示される権限が 0600 から 0640 のように変わります
+    （実際にグループが読めるようにはなりません）。
+    CIS・OpenSCAP などの「sshd_config の権限は 0600」の確認で指摘されて気になる場合は、
+    --uninstall（または sudo setfacl -x u:webproxied-agent <ファイル>）で外せます
+    （外すと、画面のSSHの設定は「確認できず」になります）。"
     elif [ "$SSH_HINT" = "0" ] && [ -z "$manual" ]; then
         SSH_SUMMARY="SSHの設定: ${AGENT_USER} のユーザーが読めるため、何も足していません"
     fi
     if [ -n "$manual" ]; then
         SSH_SUMMARY="${SSH_SUMMARY:+$SSH_SUMMARY
-}SSHの設定: ${manual} は、すでに ${AGENT_USER} の ACL があるため、変えていません"
+}SSHの設定: 次のものは、すでに ${AGENT_USER} の ACL があるため、変えていません
+$(indent_list "$manual")"
     fi
 }
 
@@ -613,8 +674,10 @@ SSHの設定: ACL を足すと、ls・stat で表示される権限が 0600 か�
 sshd_hint() {
     [ "$SSH_HINT" = "1" ] || return 0
     echo
-    echo "注意: webproxied-agent のユーザーが、sshd の設定（${SSHD_CONFIG} など）を読めないため、WebProxiedの画面で、SSHの設定は「確認できず」になります。"
-    echo "読めるようにするには（任意）、次を実行してください。読み取りだけを足します（書き込みや、ほかのファイルの読み取りは増えません）。"
+    echo "注意: webproxied-agent のユーザーが、sshd の設定（${SSHD_CONFIG} など）を読めないため、"
+    echo "WebProxiedの画面で、SSHの設定は「確認できず」になります。"
+    echo "読めるようにするには（任意）、次を実行してください。"
+    echo "読み取りだけを足します（書き込みや、ほかのファイルの読み取りは増えません）。"
     echo "  sudo setfacl -m u:webproxied-agent:r ${SSHD_CONFIG}"
     if [ -d "$SSHD_CONFIG.d" ]; then
         echo "  sudo setfacl -m u:webproxied-agent:rx ${SSHD_CONFIG}.d"
@@ -624,7 +687,8 @@ sshd_hint() {
     if ! have_acl_tools; then
         echo "  （setfacl が無いときは、先に acl のパッケージを入れてください）"
     fi
-    echo "openssh-server を更新すると、足した読み取りは消えることがあります。そのときと、${SSHD_CONFIG}.d にファイルを足した後は、もう一度実行してください。"
+    echo "openssh-server を更新すると、足した読み取りは消えることがあります。"
+    echo "そのときと、${SSHD_CONFIG}.d にファイルを足した後は、もう一度実行してください。"
 }
 
 main "$@"
