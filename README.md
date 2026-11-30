@@ -50,6 +50,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 - **アクセスログ**：導入スクリプトが、nginx・Apache のログのディレクトリ（`/var/log/nginx`・`apache2`・`httpd`）に、読み取りだけの権限を足します。ほかの場所のログは、読み取りの権限を与えてください。
 - **SSHの設定（RHEL系）**：`/etc/ssh/sshd_config` などが root だけ読める権限のため、そのままでは読めません。導入スクリプトが、読めないもの（`sshd_config`・`sshd_config.d` と、その中の `*.conf`）にだけ、読み取りの権限を足します（`sshd_config.d` には、後から足したファイルに引き継ぐ権限も足します）。すでに `webproxied-agent` の ACL を付けているものは変えません。
   - `openssh-server` を更新すると、ファイルの権限が戻り、読めなくなることがあります。WebProxiedの画面でSSHの設定が「確認できず」になったら、導入のコマンドを実行し直してください。
+  - ACL を足すと、`ls`・`stat` で表示される権限が `0600` から `0640` のように変わります（実際にグループが読めるようにはなりません）。CIS・OpenSCAP などの「`sshd_config` の権限は 0600」の確認で指摘されて気になる場合は、`--uninstall`（または `sudo setfacl -x u:webproxied-agent <ファイル>`）で外せます。外すと、画面のSSHの設定は「確認できず」になります。
   - 自動で足せなかったとき（`acl` のパッケージを入れられないなど）は、導入スクリプトが、次の手順を表示します。
 
   ```sh

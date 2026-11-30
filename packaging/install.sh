@@ -266,9 +266,10 @@ has_acl() {
 remove_acl() {
     [ -d "$1" ] || return 0
     command -v setfacl >/dev/null 2>&1 || return 0
-    setfacl -R -P -x "u:${AGENT_USER}" "$1" 2>/dev/null || true
-    setfacl -x "d:u:${AGENT_USER}" "$1" 2>/dev/null || true
-    find "$1" -xdev \( -type d -o -type f \) 2>/dev/null | while IFS= read -r f; do
+    # -n: マスクを計算し直さない（計算し直すと、group の項目まで広がり、グループの実効の権限が広がることがある）
+    setfacl -R -P -n -x "u:${AGENT_USER}" "$1" 2>/dev/null || true
+    setfacl -n -x "d:u:${AGENT_USER}" "$1" 2>/dev/null || true
+    find "$1" \( -type d -o -type f \) 2>/dev/null | while IFS= read -r f; do
         tidy_acl "$f"
     done
 }
@@ -279,7 +280,19 @@ tidy_acl() {
     command -v getfacl >/dev/null 2>&1 || return 0
     acl="$(getfacl -p --omit-header "$1" 2>/dev/null)" || return 0
     if ! printf '%s\n' "$acl" | grep -Eq '^(default:)?(user|group):[^:]+:'; then
-        setfacl -b "$1" 2>/dev/null || true
+        # ACL を外すと、グループの権限は group の項目のままになり、マスクで絞っていた分が広がることがある
+        # （デフォルトACL の下で作られたファイルは、group の項目がディレクトリのグループのビットになり、作成時のモードはマスクだけを絞る）。
+        # 外す前の実効の権限（group の項目とマスクの両方にあるもの）を、外した後に戻す
+        g="$(printf '%s\n' "$acl" | sed -n 's/^group::\([rwx-]*\).*/\1/p' | head -n 1)"
+        m="$(printf '%s\n' "$acl" | sed -n 's/^mask::\([rwx-]*\).*/\1/p' | head -n 1)"
+        [ -n "$m" ] || m="rwx"
+        eff=""
+        for b in r w x; do
+            case "$g" in *"$b"*) case "$m" in *"$b"*) eff="${eff}$b" ;; esac ;; esac
+        done
+        if setfacl -b "$1" 2>/dev/null && [ -n "$g" ]; then
+            chmod "g=${eff}" "$1" 2>/dev/null || true
+        fi
     elif printf '%s\n' "$acl" | grep -q '^default:' && ! printf '%s\n' "$acl" | grep -Eq '^default:(user|group):[^:]+:'; then
         # デフォルトACL に基本の項目しか残っていない（新しいファイルの権限を、元どおり umask で決めるため外す）
         setfacl -k "$1" 2>/dev/null || true
@@ -338,12 +351,32 @@ ensure_acl_tools() {
     fi
 }
 
-# add_acl は、ディレクトリに読み取りと通過、中のファイルに読み取り、新しいファイルに引き継ぐデフォルトACL を足す。
-# ファイルの読み取りは、ファイルの権限（マスク）を超えない。シンボリックリンクは辿らない（-P）
+# add_acl は、ディレクトリ（と中のディレクトリ）に読み取りと通過、中のファイルに読み取り、新しいファイルに引き継ぐデフォルトACL を足す。
+# シンボリックリンクは辿らない（find は既定で辿らない）
 add_acl() {
-    setfacl -m "u:${AGENT_USER}:rx" "$1" \
-        && setfacl -R -P -m "u:${AGENT_USER}:rX" "$1" \
-        && setfacl -d -m "u:${AGENT_USER}:r" "$1"
+    find "$1" \( -type d -o -type f \) 2>/dev/null | while IFS= read -r f; do
+        if [ -d "$f" ]; then
+            add_user_acl "$f" rx || exit 1
+        else
+            add_user_acl "$f" r || exit 1
+        fi
+    done && setfacl -d -m "u:${AGENT_USER}:r" "$1"
+}
+
+# add_user_acl は、エージェントのユーザーの ACL（$2: r・rx）を足す。すでにマスクがあれば、マスクに $2 を足すだけにし、
+# group の項目まで広げない（setfacl の既定のマスクの計算し直しで、グループの実効の権限が広がらないように）。
+add_user_acl() {
+    mask="$(getfacl -p --omit-header "$1" 2>/dev/null | sed -n 's/^mask::\([rwx-]*\).*/\1/p' | head -n 1)"
+    if [ -z "$mask" ]; then
+        # ACL の無いファイル：マスクは、グループのビットと $2 を合わせたものになる（グループの実効の権限は変わらない）
+        setfacl -m "u:${AGENT_USER}:$2" "$1"
+        return
+    fi
+    new=""
+    for b in r w x; do
+        case "$mask$2" in *"$b"*) new="${new}$b" ;; esac
+    done
+    setfacl -n -m "u:${AGENT_USER}:$2,m::${new}" "$1"
 }
 
 # in_list は、空白で区切った一覧に、その語があるか。
@@ -487,9 +520,9 @@ sshd_targets() {
 # add_path_acl は、ファイルに読み取り、ディレクトリに読み取りと通過と、新しいファイルに引き継ぐデフォルトACL を足す。
 add_path_acl() {
     if [ -d "$1" ]; then
-        setfacl -m "u:${AGENT_USER}:rx" "$1" && setfacl -d -m "u:${AGENT_USER}:r" "$1"
+        add_user_acl "$1" rx && setfacl -d -m "u:${AGENT_USER}:r" "$1"
     else
-        setfacl -m "u:${AGENT_USER}:r" "$1"
+        add_user_acl "$1" r
     fi
 }
 
@@ -497,9 +530,9 @@ add_path_acl() {
 remove_path_acl() {
     [ -e "$1" ] && ! [ -L "$1" ] || return 0
     command -v setfacl >/dev/null 2>&1 || return 0
-    setfacl -x "u:${AGENT_USER}" "$1" 2>/dev/null || true
+    setfacl -n -x "u:${AGENT_USER}" "$1" 2>/dev/null || true
     if [ -d "$1" ]; then
-        setfacl -x "d:u:${AGENT_USER}" "$1" 2>/dev/null || true
+        setfacl -n -x "d:u:${AGENT_USER}" "$1" 2>/dev/null || true
     fi
     tidy_acl "$1"
 }
@@ -519,9 +552,9 @@ read_sshd() {
         for p in $SSH_ACL_BEFORE; do
             [ -e "$p" ] && SSH_ACL_PATHS="${SSH_ACL_PATHS:+$SSH_ACL_PATHS }$p"
         done
+        # shellcheck disable=SC2086
         if [ -z "$SSHD_TARGETS" ]; then
             SSH_SUMMARY="SSHの設定: sshd の設定ファイル（${SSHD_CONFIG}）が無いため、何も足していません"
-        # shellcheck disable=SC2086
         elif agent_can_read $SSHD_TARGETS; then
             SSH_SUMMARY="SSHの設定: ${AGENT_USER} のユーザーが読めるため、何も足していません"
         else
@@ -565,7 +598,8 @@ read_sshd() {
     agent_can_read $SSHD_TARGETS || SSH_HINT=1
 
     if [ -n "$SSH_ACL_PATHS" ]; then
-        SSH_SUMMARY="SSHの設定: ${SSH_ACL_PATHS} に、読み取りだけを足しました（ACL）。openssh-server の更新でファイルが置き換わると、足した読み取りが消えることがあります。そのとき（画面のSSHの設定が「確認できず」になったとき）は、導入のコマンドを実行し直してください"
+        SSH_SUMMARY="SSHの設定: ${SSH_ACL_PATHS} に、読み取りだけを足しました（ACL）。openssh-server の更新でファイルが置き換わると、足した読み取りが消えることがあります。そのとき（画面のSSHの設定が「確認できず」になったとき）は、導入のコマンドを実行し直してください
+SSHの設定: ACL を足すと、ls・stat で表示される権限が 0600 から 0640 のように変わります（実際にグループが読めるようにはなりません）。CIS・OpenSCAP などの「sshd_config の権限は 0600」の確認で指摘されて気になる場合は、--uninstall（または sudo setfacl -x u:webproxied-agent <ファイル>）で外せます（外すと、画面のSSHの設定は「確認できず」になります）"
     elif [ "$SSH_HINT" = "0" ] && [ -z "$manual" ]; then
         SSH_SUMMARY="SSHの設定: ${AGENT_USER} のユーザーが読めるため、何も足していません"
     fi
