@@ -41,6 +41,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 
 - 実行するコマンドは決まったもの（`dpkg`・`rpm`・`systemctl` など）だけで、時間と出力の量に上限があります。
 - ファイルの中身そのもの（`.env`・`wp-config.php` など）は送りません。ライブラリは、ロックファイルなどから名前と版だけを読みます。
+- WordPress では、本体の版（`wp-includes/version.php`）、プラグイン（`wp-content/plugins` の主ファイルの見出し）、mu-plugins（`wp-content/mu-plugins` の直下の `.php`）、テーマ（`style.css`）の名前と版を読みます。あわせて、3つのディレクトリそれぞれについて、読めたか・無いか・読めないものがあったかと、読めた数を送ります。主ファイルの無いプラグインのディレクトリ（消し残しなど）は、その数だけを送ります。
 - アプリケーションのディレクトリの候補は、Web サーバーの設定ファイル（nginx の `/etc/nginx/nginx.conf`、Apache の `/etc/apache2/apache2.conf`・`/etc/httpd/conf/httpd.conf` と、そこから include するもの）の公開ディレクトリ・ドメイン名と、よくある場所（`/var/www`・`/srv`・`/usr/share/nginx/html`・`/home/*/public_html`・`/home/*/www`）のディレクトリの名前だけを読んで探します。目印（WordPress の本体の `wp-includes`・`composer.lock`・`package-lock.json` など）があるかと、読めるかだけを確かめ、設定ファイル・ファイルの中身は送りません。root で実行するコマンド（`nginx -T` など）は使わず、読めない設定は飛ばします。探す時間は10秒まで、候補は50件までです。画面で「加える」を押すと、そのディレクトリのライブラリを読みます。
 - IPアドレスは、インターフェースに付いたものだけです（コンテナ・VPNのものは除きます）。EC2 のパブリックIPのように、サーバーの外で付くアドレスは見えません。
 

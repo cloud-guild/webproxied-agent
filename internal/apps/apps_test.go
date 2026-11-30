@@ -77,12 +77,12 @@ func TestCollectDir(t *testing.T) {
 	}
 
 	want := []Package{
-		{"npm", "vue", "3.5.12", true, false},
-		{"packagist", "laravel/framework", "11.31.0", true, false},
-		{"wordpress-core", "wordpress", "6.8.1", true, false},
-		{"wordpress-plugin", "cf7-link", "6.0.1", true, false},
-		{"wordpress-plugin", "contact-form-7", "6.0.1", true, false},
-		{"wordpress-theme", "twentytwentyfive", "1.2", true, false},
+		{"npm", "vue", "3.5.12", true, false, false},
+		{"packagist", "laravel/framework", "11.31.0", true, false, false},
+		{"wordpress-core", "wordpress", "6.8.1", true, false, false},
+		{"wordpress-plugin", "cf7-link", "6.0.1", true, false, false},
+		{"wordpress-plugin", "contact-form-7", "6.0.1", true, false, false},
+		{"wordpress-theme", "twentytwentyfive", "1.2", true, false, false},
 	}
 	if !reflect.DeepEqual(app.Packages, want) {
 		t.Fatalf("unexpected packages:\n%+v", app.Packages)
@@ -177,21 +177,21 @@ func TestCollectDirPermission(t *testing.T) {
 
 func TestFinish(t *testing.T) {
 	pkgs := []Package{
-		{"npm", "b", "1.0.0", false, true},
-		{"npm", "b", "1.0.0", true, false},
-		{"npm", "a\x00\x1b", "2.0.0\n", false, false},
-		{"npm", "", "1", false, false},
-		{"npm", "c", "1", true, true},
+		{"npm", "b", "1.0.0", false, true, false},
+		{"npm", "b", "1.0.0", true, false, false},
+		{"npm", "a\x00\x1b", "2.0.0\n", false, false, false},
+		{"npm", "", "1", false, false, false},
+		{"npm", "c", "1", true, true, false},
 	}
 	got, truncated := finish(pkgs, 10)
-	want := []Package{{"npm", "a", "2.0.0", false, false}, {"npm", "b", "1.0.0", true, false}, {"npm", "c", "1", true, true}}
+	want := []Package{{"npm", "a", "2.0.0", false, false, false}, {"npm", "b", "1.0.0", true, false, false}, {"npm", "c", "1", true, true, false}}
 	if truncated || !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected: %+v %v", got, truncated)
 	}
 
 	// 上限を超えたら、直接の依存を先に残す
 	got, truncated = finish(pkgs, 2)
-	want = []Package{{"npm", "b", "1.0.0", true, false}, {"npm", "c", "1", true, true}}
+	want = []Package{{"npm", "b", "1.0.0", true, false, false}, {"npm", "c", "1", true, true, false}}
 	if !truncated || !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected: %+v %v", got, truncated)
 	}
