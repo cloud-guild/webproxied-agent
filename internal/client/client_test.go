@@ -55,3 +55,24 @@ func TestResponseWatchFields(t *testing.T) {
 		t.Errorf("set: %+v", set)
 	}
 }
+
+func TestUpdateRequest(t *testing.T) {
+	body := `{"server_id":7,"interval_seconds":60,"auto_update":false,"update_request":"20261130T090512-3f9a"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(body))
+	}))
+	defer server.Close()
+	c := New(server.URL, "secret", "test")
+
+	res, err := c.Report(context.Background(), map[string]string{})
+	if err != nil || res.UpdateRequest != "20261130T090512-3f9a" || *res.AutoUpdate {
+		t.Fatalf("依頼を読めない: %+v %v", res, err)
+	}
+
+	// 古いアプリ（キーが無い）
+	body = `{"server_id":7,"interval_seconds":60}`
+	res, err = c.Report(context.Background(), map[string]string{})
+	if err != nil || res.UpdateRequest != "" {
+		t.Fatalf("キーが無いのに依頼がある: %+v %v", res, err)
+	}
+}

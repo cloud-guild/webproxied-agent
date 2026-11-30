@@ -69,7 +69,11 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 
 ## 自動更新
 
-1日1回新しい版を確かめ、当社の署名を検証できたときだけ更新します。止めるには、WebProxiedの画面で自動更新をオフにします。
+1日1回新しい版を確かめ、当社の署名を検証できたときだけ更新します。
+
+- WebProxiedの画面の「今すぐ更新する」で、1日を待たずに、すぐ確かめさせられます（画面で自動更新をオフにしていても、依頼すれば確かめます）。
+- 止めるには、WebProxiedの画面で自動更新をオフにします。
+- サーバーの管理者が止めるには、`/etc/webproxied-agent/agent.conf` を `AUTO_UPDATE=false` にして、`sudo systemctl restart webproxied-agent` を実行します。このときは、画面から依頼されても更新しません。
 
 ## 開発者向け
 

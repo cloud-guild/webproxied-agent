@@ -32,6 +32,8 @@ type Response struct {
 	AccessLogs []AccessLog `json:"access_logs"`
 	// AppDirectories は、ライブラリの版を読むアプリケーションのディレクトリ。応答に無ければ今の指定のまま、空の配列なら読むのをやめる。
 	AppDirectories []string `json:"app_directories"`
+	// UpdateRequest は、WebProxiedの画面で「今すぐ更新する」と依頼されたときの、依頼ごとの値（済むまで、毎回同じ値）。依頼が無ければ空。
+	UpdateRequest string `json:"update_request"`
 }
 
 // AccessLog は、数えるアクセスログ（場所と形式）。
