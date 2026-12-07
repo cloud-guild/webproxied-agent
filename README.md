@@ -90,3 +90,9 @@ docker run --rm -v "$PWD":/src -w /src golang:1.24-bookworm go test ./...
 1. `v1.2.3` の形のタグを付けて push すると、GitHub Actions が下書きのリリースを作ります。
 2. 秘密鍵を持つ人が `sh scripts/sign-release.sh v1.2.3 <秘密鍵>` を実行します。手元で作り直してハッシュが一致することを確かめてから、署名を添付して公開します。
 3. 鍵は `scripts/gen-key.sh` で作ります（公開鍵は `internal/update/keys/release.pub` と `packaging/install.sh` に入れます）。
+
+版の番号（`v0.X.Y`）：
+
+- **2つ目（X）を上げる**：機能を足したとき。WebProxied との受け渡しに新しいキーが増えた・送るものや動きが変わったとき（例：v0.7.0 のログ監視）。3つ目は 0 に戻します。
+- **3つ目（Y）を上げる**：不具合の直しだけで、受け渡しの形が変わらないとき（例：v0.6.1）。
+- 1つ目は、1.0.0 を出すまで 0 のままです。
