@@ -43,7 +43,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 - ファイルの中身そのもの（`.env`・`wp-config.php` など）は送りません。ライブラリは、ロックファイルなどから名前と版だけを読みます。
 - WordPress では、本体の版（`wp-includes/version.php`）、プラグイン（`wp-content/plugins` の主ファイルの見出し）、mu-plugins（`wp-content/mu-plugins` の直下の `.php`）、テーマ（`style.css`）の名前と版を読みます。あわせて、3つのディレクトリそれぞれについて、読めたか・無いか・読めないものがあったかと、読めた数を送ります。主ファイルの無いプラグインのディレクトリ（消し残しなど）は、その数だけを送ります。
 - アプリケーションのディレクトリの候補は、Web サーバーの設定ファイル（nginx の `/etc/nginx/nginx.conf`、Apache の `/etc/apache2/apache2.conf`・`/etc/httpd/conf/httpd.conf` と、そこから include するもの）の公開ディレクトリ・ドメイン名と、よくある場所（`/var/www`・`/srv`・`/usr/share/nginx/html`・`/home/*/public_html`・`/home/*/www`）のディレクトリの名前だけを読んで探します。目印（WordPress の本体の `wp-includes`・`composer.lock`・`package-lock.json` など）があるかと、読めるかだけを確かめ、設定ファイル・ファイルの中身は送りません。root で実行するコマンド（`nginx -T` など）は使わず、読めない設定は飛ばします。探す時間は10秒まで、候補は50件までです。画面で「加える」を押すと、そのディレクトリのライブラリを読みます。
-- ログは、行を数えるだけで、ログの本文・IPアドレスは送りません。読むのは `/var/log` の下のログと、journald（rsyslog の無い OS のシステムのログ）だけです。数えるもの：
+- ログは、行を数えるのと、伏せた型（下）を作るだけで、ログの本文・IPアドレス・User-Agent は送りません。読むのは `/var/log` の下のログと、journald（rsyslog の無い OS のシステムのログ）だけです。数えるもの：
 
   | ログ | 数えるもの |
   |---|---|
@@ -54,6 +54,23 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
   | MariaDB（MySQL）のエラーログ・スロークエリログ | ERROR・Too many connections・InnoDB の破損・クラッシュからの回復、スロークエリの件数 |
   | システムのログ（syslog・messages・journald） | ディスクの I/O エラー・ファイルシステムのエラー・OOM・segfault・systemd のユニットの失敗 |
   | 認証のログ（auth.log・secure・journald） | SSH のログインの失敗の件数と、同じIPアドレスからの失敗の最大の件数、sudo の失敗 |
+
+- AIログ分析のため、送るたびに、そのあいだに多かったものを20件まで、件数と合わせて送ります。
+  - アクセスログ：メソッド・パス・状態のコードの区分（2xx〜5xx）ごとの件数。パスは、クエリ文字列を除き、数字の並び・UUID・16進数の長い列・メールアドレスを伏せます。
+  - そのほかのログ：日時・プロセスの番号などの前置きを除いた行を、伏せた型にしたものと、重大度ごとの件数。型は500文字までです。
+  - 型では、次の値を記号に置き換えます。
+
+    | 値 | 記号 |
+    |---|---|
+    | 日時・IPアドレス（v4・v6）・MAC アドレス | `<time>`・`<ip>`・`<mac>` |
+    | メールアドレス・URL・クエリ文字列 | `<email>`・`<url>`・`?<query>` |
+    | UUID・16進数の長い列・数字の並び | `<uuid>`・`<hex>`・`<n>` |
+    | 引用符の中の値 | `<str>` |
+    | nginx の `server:` のドメイン名 | `<host>` |
+    | `password=`・`token=` などの値、sudo の `COMMAND=`、cron の `CMD (…)` | `<str>` |
+    | `/home/` の下のユーザー名、システム・認証のログのユーザー名 | `<user>` |
+
+    リクエストの行（`"GET /path HTTP/1.1"`）は、パスを伏せて残します。
 
 - ログの候補は、設定ファイル（nginx の `access_log`・`error_log`・`log_format`、Apache の `CustomLog`・`ErrorLog`・`LogFormat`、php.ini・php-fpm の `error_log`・`slowlog`、MariaDB の `log_error`・`slow_query_log_file`）と、よくある場所（`/var/log/nginx`・`apache2`・`httpd`・`php-fpm`・`mariadb`・`mysql`、`/var/log/syslog`・`messages`・`auth.log`・`secure`）から探します。アクセスログの形式は、状態のコードの位置が combined・common と同じものだけを示します。
 - IPアドレスは、インターフェースに付いたものだけです（コンテナ・VPNのものは除きます）。EC2 のパブリックIPのように、サーバーの外で付くアドレスは見えません。

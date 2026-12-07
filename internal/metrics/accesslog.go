@@ -164,6 +164,7 @@ type accessLogs struct {
 func (a *accessLogs) read(now time.Time) {
 	for _, f := range a.files {
 		before := f.counts
+		f.templated = 0
 		if f.path == JournalPath {
 			f.err = a.journal.read(f)
 		} else {
@@ -209,6 +210,11 @@ func (a *accessLogs) list(now time.Time) []Log {
 			l.Error = &reason
 		}
 		l.Counts = f.countsJSON()
+		if f.kind == LogKindAccess {
+			l.TopRequests = f.requestsJSON()
+		} else {
+			l.Patterns = f.patternsJSON()
+		}
 		out = append(out, l)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -232,7 +238,7 @@ func (a *accessLogs) commit() {
 	a.windowStart = a.lastCollect
 	a.total, a.s5xx = 0, 0
 	for _, f := range a.files {
-		f.windowStart, f.counts, f.perIP = a.lastCollect, [numCounts]uint64{}, nil
+		f.windowStart, f.counts, f.perIP, f.patterns, f.requests = a.lastCollect, [numCounts]uint64{}, nil, nil, nil
 	}
 }
 
@@ -256,6 +262,10 @@ type logFile struct {
 	windowStart time.Time
 	// perIP は、窓の中の、IPアドレスごとの SSH のログインの失敗の件数（最大の件数だけを送る。アドレスは送らない）
 	perIP map[string]uint64
+	// patterns・requests は、窓の中の、型ごと（アクセスログ以外）・リクエストごと（アクセスログ）の件数
+	patterns, requests counter
+	// templated は、今回の集計で型にした行の数
+	templated int
 	// cursor・since は、journald の、前回に読んだ最後の記録と、カーソルが無いときに読み始める時刻（path が journald のとき）
 	cursor string
 	since  time.Time
