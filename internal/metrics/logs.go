@@ -13,7 +13,38 @@ import (
 const (
 	LogKindAccess = "access"
 	LogKindError  = "error"
+	// LogKindSlow は、php-fpm の slowlog・MariaDB のスロークエリログ。
+	LogKindSlow = "slow"
+	// LogKindSystem は、syslog・messages（journald なら、カーネルと systemd の記録）。
+	LogKindSystem = "system"
+	// LogKindAuth は、auth.log・secure（journald なら、auth・authpriv の記録）。
+	LogKindAuth = "auth"
 )
+
+// JournalPath は、journald から読むシステムのログの path（固定の文字列）。
+const JournalPath = "journald"
+
+// countKinds は、数えられるソフトウェアと種類（ソフトウェアの無い指定は、古いアプリの access_logs と、第1段階の形）。
+var countKinds = map[string][]string{
+	"":        {LogKindAccess, LogKindError},
+	"nginx":   {LogKindAccess, LogKindError},
+	"apache":  {LogKindAccess, LogKindError},
+	"php":     {LogKindError},
+	"php-fpm": {LogKindError, LogKindSlow},
+	"mariadb": {LogKindError, LogKindSlow},
+	"system":  {LogKindSystem, LogKindAuth},
+}
+
+// countable は、数えられるソフトウェアと種類か。
+func countable(software, kind string) bool {
+	for _, k := range countKinds[software] {
+		if k == kind {
+			return true
+		}
+	}
+
+	return false
+}
 
 // LogSpec は、アプリが指定したログ（応答の logs）。
 type LogSpec struct {
@@ -76,9 +107,10 @@ const (
 	numCounts
 )
 
-// countLine は、1行を数える。
+// countLine は、1行を数える（ソフトウェアと種類ごとの数え方）。
 func (l *logFile) countLine(line []byte) {
-	if l.kind == LogKindAccess {
+	switch {
+	case l.kind == LogKindAccess:
 		status, ok := ParseStatus(line)
 		if !ok {
 			return
@@ -90,9 +122,27 @@ func (l *logFile) countLine(line []byte) {
 		case status >= 500 && status <= 599:
 			l.counts[access5xx]++
 		}
-		return
+	case l.software == "php":
+		l.countPHP(line)
+	case l.software == "php-fpm" && l.kind == LogKindError:
+		l.countFPM(line)
+	case l.software == "php-fpm" && l.kind == LogKindSlow:
+		l.countFPMSlow(line)
+	case l.software == "mariadb" && l.kind == LogKindError:
+		l.countMariaDB(line)
+	case l.software == "mariadb" && l.kind == LogKindSlow:
+		l.countMariaDBSlow(line)
+	case l.kind == LogKindSystem:
+		l.countSystem(line)
+	case l.kind == LogKindAuth:
+		l.countAuth(line)
+	default:
+		l.countWebError(line)
 	}
+}
 
+// countWebError は、nginx・Apache のエラーログの1行を数える。
+func (l *logFile) countWebError(line []byte) {
 	e, ok := ParseErrorLine(line)
 	if !ok {
 		return

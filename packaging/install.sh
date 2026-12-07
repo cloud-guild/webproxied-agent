@@ -4,8 +4,11 @@
 # トークンは、実行中に貼り付ける（コマンドの履歴・プロセスの一覧に残さないため）。自動の導入では、--token-file <ファイル> でも渡せる。
 # 入れ直しで、同じ送り先のトークンが設定にあれば、何も入れずにEnterで、そのトークンを使い続ける（端末が無いときも、使い続ける）。
 # 実行ファイルは GitHub Releases から取得し、当社の署名（ed25519）を検証してから入れる（OpenSSL 3.0以降が必要。openssl・openssl3 を探す）。
-# アクセスログ（5xxの割合）を読めるよう、Webサーバーのログのディレクトリ（/var/log/nginx・apache2・httpd のうち、あるもの）に、
-# エージェントのユーザーの読み取りだけを ACL で足す（ほかのログ・書き込みは増えない）。
+# ログ監視のため、ログのディレクトリ（/var/log/nginx・apache2・httpd・php-fpm・mariadb・mysql のうち、あるもの）と、
+# ログのファイル（/var/log/syslog・messages・auth.log・secure・php*-fpm.log・mysqld.log・mariadb.log のうち、あるもの）に、
+# エージェントのユーザーの読み取りだけを ACL で足す（ほかのログ・書き込みは増えない）。ローテーションで作り直されたファイルには、
+# root の systemd のタイマー（webproxied-agent-log-acl.timer。5分ごと）が、読み取りを付け直す。
+# rsyslog の無い OS（/var/log/syslog・messages が無く、journald だけ）では、エージェントのユーザーを systemd-journal のグループに加える。
 # SSHの設定（/etc/ssh/sshd_config・sshd_config.d と、その中の *.conf）を、エージェントのユーザーが読めないとき（RHEL系の既定の権限）も、
 # 読めないものにだけ、読み取りの ACL を足す（sshd_config.d には、後から足したファイルにも引き継ぐデフォルトACLも足す）。
 # 管理者がすでにエージェントのユーザーの ACL を付けているものは変えない。足したものは agent.conf に記録し、入れ直し・削除のときに、それを外す。
@@ -15,6 +18,7 @@
 #   --token-file <ファイル>  トークンをファイルで渡す（端末の無い環境）
 #   --version <vX.Y.Z>       入れる版（既定は最新）
 #   --uninstall              エージェントを削除する（サービス・ファイル・ユーザーと、足したログ・SSHの設定の読み取り。acl のパッケージは残す）
+#   --system-logs            （互換のため受け付ける。システムのログの読み取りは、指定しなくても足す）
 set -eu
 
 # 途中までしか取得できなかったスクリプトを実行しないよう、全体を関数にして最後に呼ぶ
@@ -28,8 +32,15 @@ UNINSTALL=0
 PREFIX="/opt/webproxied-agent"
 CONFIG_DIR="/etc/webproxied-agent"
 AGENT_USER="webproxied-agent"
-# 読み取りを足す、Webサーバーのログのディレクトリ（空白を含まない）
-LOG_DIRS="/var/log/nginx /var/log/apache2 /var/log/httpd"
+# 読み取りを足す、ログのディレクトリ（空白を含まない）
+LOG_DIRS="/var/log/nginx /var/log/apache2 /var/log/httpd /var/log/php-fpm /var/log/mariadb /var/log/mysql"
+# 読み取りを足す、/var/log の直下のログのファイル（パターン。空白を含まない）
+LOG_FILE_PATTERNS="/var/log/syslog /var/log/messages /var/log/auth.log /var/log/secure /var/log/php*-fpm.log /var/log/mysqld.log /var/log/mariadb.log"
+# ローテーションの後に読み取りを付け直すタイマーと、その命令（root だけが書ける場所）
+ACL_UNIT="webproxied-agent-log-acl"
+ACL_SCRIPT_DIR="/usr/local/libexec/webproxied-agent"
+ACL_SCRIPT="$ACL_SCRIPT_DIR/reapply-log-acl"
+JOURNAL_GROUP_NAME="systemd-journal"
 # 読み取りを足す、SSHの設定（sshd_config.d と、その中の *.conf も）
 SSHD_CONFIG="/etc/ssh/sshd_config"
 
@@ -44,6 +55,7 @@ while [ $# -gt 0 ]; do
         --api-url) API_URL="$2"; shift 2 ;;
         --version) VERSION="$2"; shift 2 ;;
         --uninstall) UNINSTALL=1; shift ;;
+        --system-logs) shift ;;
         *) echo "不明な引数: $1" >&2; exit 2 ;;
     esac
 done
@@ -60,10 +72,14 @@ fail() {
 
 # 前にこのスクリプトが足したもの（入れ直し・削除のときに、それだけを外す）
 LOG_ACL_BEFORE=""
+LOG_FILES_BEFORE=""
 SSH_ACL_BEFORE=""
+JOURNAL_BEFORE=""
 if [ -r "$CONFIG_DIR/agent.conf" ]; then
     LOG_ACL_BEFORE="$(sed -n 's/^LOG_ACL_DIRS=//p' "$CONFIG_DIR/agent.conf" | tail -n 1 | tr -d "\"'\r")"
+    LOG_FILES_BEFORE="$(sed -n 's/^LOG_ACL_FILES=//p' "$CONFIG_DIR/agent.conf" | tail -n 1 | tr -d "\"'\r")"
     SSH_ACL_BEFORE="$(sed -n 's/^SSH_ACL_PATHS=//p' "$CONFIG_DIR/agent.conf" | tail -n 1 | tr -d "\"'\r")"
+    JOURNAL_BEFORE="$(sed -n 's/^JOURNAL_GROUP=//p' "$CONFIG_DIR/agent.conf" | tail -n 1 | tr -d "\"'\r")"
 fi
 
 if [ "$UNINSTALL" = "1" ]; then
@@ -192,6 +208,8 @@ fi
 # サービスを起動する前に足すため、起動したエージェントは、すぐに読める
 ensure_acl_tools
 read_logs
+read_log_files
+read_journal
 read_sshd
 
 # 実行ファイルは、自動更新で置き換えられるよう、エージェントのユーザーが書ける場所に置く
@@ -208,8 +226,11 @@ TOKEN=${TOKEN}
 INTERVAL_SECONDS=60
 AUTO_UPDATE=true
 ALLOW_INSECURE_HTTP=${ALLOW_INSECURE_HTTP}
-# アクセスログを読めるよう、このスクリプトが読み取りの ACL を足したディレクトリ（入れ直し・削除のときに、これだけを外す）
+# ログを読めるよう、このスクリプトが読み取りの ACL を足したディレクトリ・ファイル（入れ直し・削除のときに、これだけを外す）
 LOG_ACL_DIRS=${LOG_ACL_DIRS}
+LOG_ACL_FILES=${LOG_ACL_FILES}
+# journald を読めるよう、このスクリプトがエージェントのユーザーを加えたグループ（入れ直し・削除のときに、外す）
+JOURNAL_GROUP=${JOURNAL_GROUP}
 # SSHの設定を読めるよう、このスクリプトが読み取りの ACL を足したファイル・ディレクトリ（入れ直し・削除のときに、これだけを外す）
 SSH_ACL_PATHS=${SSH_ACL_PATHS}
 CONF
@@ -250,6 +271,7 @@ ReadWritePaths=/opt/webproxied-agent
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
+acl_timer
 
 echo "WebProxiedへ接続できるか確かめています"
 if command -v runuser >/dev/null 2>&1; then
@@ -282,7 +304,7 @@ send_failed() {
 
 # summary は、導入の最後に、足したもの（アクセスログ・SSHの設定・acl のパッケージ）を、空行で区切って出す。
 summary() {
-    for s in "$LOG_SUMMARY" "$SSH_SUMMARY" "$ACL_PKG_SUMMARY"; do
+    for s in "$LOG_SUMMARY" "$LOG_FILE_SUMMARY" "$JOURNAL_SUMMARY" "$SSH_SUMMARY" "$ACL_PKG_SUMMARY"; do
         [ -n "$s" ] || continue
         echo
         printf '%s\n' "$s"
@@ -346,10 +368,12 @@ have_acl_tools() {
 
 # acl_needed は、ACL を足す・外すものがあるか（無ければ、acl のパッケージを入れない）。
 acl_needed() {
-    [ -z "$LOG_ACL_BEFORE$SSH_ACL_BEFORE" ] || return 0
+    [ -z "$LOG_ACL_BEFORE$LOG_FILES_BEFORE$SSH_ACL_BEFORE" ] || return 0
     for d in $LOG_DIRS; do
         [ -d "$d" ] && ! [ -L "$d" ] && return 0
     done
+    log_file_targets
+    [ -n "$LOG_FILE_TARGETS" ] && return 0
     sshd_targets
     [ -z "$SSHD_TARGETS" ] && return 1
     # shellcheck disable=SC2086
@@ -406,21 +430,31 @@ add_acl() {
     done && setfacl -d -m "u:${AGENT_USER}:r" "$1"
 }
 
-# add_user_acl は、エージェントのユーザーの ACL（$2: r・rx）を足す。すでにマスクがあれば、マスクに $2 を足すだけにし、
-# group の項目まで広げない（setfacl の既定のマスクの計算し直しで、グループの実効の権限が広がらないように）。
+# ADD_USER_ACL_FUNC は、add_user_acl の定義（ローテーションの後に付け直す命令にも、同じものを入れる）。
+ADD_USER_ACL_FUNC='
+# add_user_acl は、エージェントのユーザーの ACL（$2: r・rx）を足す。すでにマスクがあれば、マスクに $2 を足し、
+# group の項目は、今の実効の権限（group の項目とマスクの両方にあるもの）にする（マスクを広げても、グループの実効の権限が広がらないように。
+# デフォルトACL の下で 0600 で作られたログは、group の項目がディレクトリのビットのまま、マスクだけが絞られている）。
 add_user_acl() {
-    mask="$(getfacl -p --omit-header "$1" 2>/dev/null | sed -n 's/^mask::\([rwx-]*\).*/\1/p' | head -n 1)"
+    acl="$(getfacl -p --omit-header "$1" 2>/dev/null)" || return 1
+    mask="$(printf "%s\n" "$acl" | sed -n "s/^mask::\([rwx-]*\).*/\1/p" | head -n 1)"
     if [ -z "$mask" ]; then
         # ACL の無いファイル：マスクは、グループのビットと $2 を合わせたものになる（グループの実効の権限は変わらない）
         setfacl -m "u:${AGENT_USER}:$2" "$1"
         return
     fi
+    g="$(printf "%s\n" "$acl" | sed -n "s/^group::\([rwx-]*\).*/\1/p" | head -n 1)"
     new=""
+    eff=""
     for b in r w x; do
         case "$mask$2" in *"$b"*) new="${new}$b" ;; esac
+        case "$g" in *"$b"*) case "$mask" in *"$b"*) eff="${eff}$b" ;; esac ;; esac
     done
-    setfacl -n -m "u:${AGENT_USER}:$2,m::${new}" "$1"
+    [ -n "$eff" ] || eff="---"
+    setfacl -n -m "u:${AGENT_USER}:$2,g::${eff},m::${new}" "$1"
 }
+'
+eval "$ADD_USER_ACL_FUNC"
 
 # in_list は、空白で区切った一覧に、その語があるか。
 in_list() {
@@ -464,22 +498,180 @@ read_logs() {
     done
 
     if [ -n "$LOG_ACL_DIRS" ]; then
-        LOG_SUMMARY="アクセスログ: 次のディレクトリに、読み取りだけを足しました（ACL）
+        LOG_SUMMARY="ログのディレクトリ: 次のディレクトリに、読み取りだけを足しました（ACL）
 $(indent_list "$LOG_ACL_DIRS")"
     elif [ "$NO_ACL" = "0" ] && [ -z "$MANUAL" ]; then
-        LOG_SUMMARY="アクセスログ: Webサーバーのログのディレクトリが無いため、何も足していません"
+        LOG_SUMMARY="ログのディレクトリ: Webサーバー・php-fpm・MariaDB のログのディレクトリが無いため、何も足していません"
     fi
     if [ -n "$MANUAL" ]; then
         LOG_SUMMARY="${LOG_SUMMARY:+$LOG_SUMMARY
-}アクセスログ: 次のディレクトリは、すでに ${AGENT_USER} の ACL があるため、変えていません
+}ログのディレクトリ: 次のディレクトリは、すでに ${AGENT_USER} の ACL があるため、変えていません
 $(indent_list "$MANUAL")"
     fi
     if [ "$NO_ACL" = "1" ]; then
         LOG_SUMMARY="${LOG_SUMMARY:+$LOG_SUMMARY
-}アクセスログ: ACL を使えないため、一部またはすべてに読み取りを足していません。
-  アクセスログの5xxの監視を使うには、
-  acl のパッケージを入れてから、実行し直してください。"
+}ログのディレクトリ: ACL を使えないため、一部またはすべてに読み取りを足していません。
+  ログ監視を使うには、acl のパッケージを入れてから、実行し直してください。"
     fi
+}
+
+# log_file_targets は、読み取りを足すログのファイル（LOG_FILE_PATTERNS のうち、あるふつうのファイル）を LOG_FILE_TARGETS に入れる。
+# シンボリックリンクと、空白・引用符を含む名前は、触らない。
+log_file_targets() {
+    LOG_FILE_TARGETS=""
+    for f in $LOG_FILE_PATTERNS; do
+        [ -f "$f" ] && ! [ -L "$f" ] || continue
+        case "$f" in *[[:space:]\'\"]*) continue ;; esac
+        LOG_FILE_TARGETS="${LOG_FILE_TARGETS:+$LOG_FILE_TARGETS }$f"
+    done
+}
+
+# read_log_files は、システム・php-fpm・MariaDB のログのファイル（/var/log の直下）に、読み取りの ACL を足す。
+# 前にこのスクリプトが足したもの（LOG_FILES_BEFORE）でない、管理者が足した ACL は、触らない。
+# 結果を LOG_ACL_FILES・LOG_FILE_SUMMARY に入れる。
+read_log_files() {
+    LOG_ACL_FILES=""
+    LOG_FILE_SUMMARY=""
+    manual=""
+    no_acl=0
+    log_file_targets
+    for f in $LOG_FILE_TARGETS; do
+        if ! have_acl_tools; then
+            no_acl=1
+            break
+        fi
+        if has_acl "$f" && ! in_list "$f" "$LOG_FILES_BEFORE"; then
+            manual="${manual:+$manual }$f"
+            continue
+        fi
+        if add_user_acl "$f" r 2>/dev/null; then
+            LOG_ACL_FILES="${LOG_ACL_FILES:+$LOG_ACL_FILES }$f"
+        else
+            remove_path_acl "$f"
+            no_acl=1
+        fi
+    done
+    for f in $LOG_FILES_BEFORE; do
+        in_list "$f" "$LOG_ACL_FILES" || remove_path_acl "$f"
+    done
+
+    if [ -n "$LOG_ACL_FILES" ]; then
+        LOG_FILE_SUMMARY="ログのファイル: 次のファイルに、読み取りだけを足しました（ACL）
+$(indent_list "$LOG_ACL_FILES")
+  ・ローテーションで作り直されたファイルには、${ACL_UNIT}.timer（5分ごと）が読み取りを付け直します。"
+    fi
+    if [ -n "$manual" ]; then
+        LOG_FILE_SUMMARY="${LOG_FILE_SUMMARY:+$LOG_FILE_SUMMARY
+}ログのファイル: 次のファイルは、すでに ${AGENT_USER} の ACL があるため、変えていません
+$(indent_list "$manual")"
+    fi
+    if [ "$no_acl" = "1" ]; then
+        LOG_FILE_SUMMARY="${LOG_FILE_SUMMARY:+$LOG_FILE_SUMMARY
+}ログのファイル: ACL を使えないため、一部またはすべてに読み取りを足していません。"
+    fi
+}
+
+# read_journal は、rsyslog の無い OS（/var/log/syslog・messages が無い）で、journald を読めるよう、
+# エージェントのユーザーを systemd-journal のグループに加える。前にこのスクリプトが加えたもの（JOURNAL_BEFORE）だけを外す。
+# 結果を JOURNAL_GROUP・JOURNAL_SUMMARY に入れる。
+read_journal() {
+    JOURNAL_GROUP=""
+    JOURNAL_SUMMARY=""
+    need=0
+    if ! [ -e /var/log/syslog ] && ! [ -e /var/log/messages ] && getent group "$JOURNAL_GROUP_NAME" >/dev/null 2>&1; then
+        need=1
+    fi
+    member=0
+    id -nG "$AGENT_USER" 2>/dev/null | tr ' ' '\n' | grep -qx "$JOURNAL_GROUP_NAME" && member=1
+
+    if [ "$need" = "1" ]; then
+        if [ "$member" = "1" ]; then
+            # 前に加えたもの（記録を引き継ぐ）か、管理者が加えたもの（記録しない）
+            [ "$JOURNAL_BEFORE" = "$JOURNAL_GROUP_NAME" ] && JOURNAL_GROUP="$JOURNAL_GROUP_NAME"
+        elif usermod -a -G "$JOURNAL_GROUP_NAME" "$AGENT_USER" 2>/dev/null; then
+            JOURNAL_GROUP="$JOURNAL_GROUP_NAME"
+            JOURNAL_SUMMARY="システムのログ: rsyslog が無いため、journald を読めるよう、${AGENT_USER} を ${JOURNAL_GROUP_NAME} のグループに加えました
+  （すべてのシステムのログ〔journald〕を読めます。書き込みはできません）"
+        fi
+    elif [ "$member" = "1" ] && [ "$JOURNAL_BEFORE" = "$JOURNAL_GROUP_NAME" ]; then
+        gpasswd -d "$AGENT_USER" "$JOURNAL_GROUP_NAME" >/dev/null 2>&1 || true
+    fi
+}
+
+# acl_timer は、ローテーションで作り直されたログのファイルに読み取りを付け直す、root のタイマーを置く（足したものが無ければ、外す）。
+# 命令は、root だけが書ける場所（${ACL_SCRIPT}）に置き、エージェントのユーザーが書ける場所には置かない。
+acl_timer() {
+    if [ -z "$LOG_ACL_DIRS$LOG_ACL_FILES" ]; then
+        remove_acl_timer
+        return 0
+    fi
+    install -d -o root -g root -m 0755 "$ACL_SCRIPT_DIR"
+    umask 022
+    {
+        echo '#!/bin/sh'
+        echo '# WebProxied Agent: ログのローテーションで作り直されたファイルに、エージェントのユーザーの読み取りの ACL を付け直す。'
+        echo "# 導入スクリプト（install.sh）が作る。root で動く（${ACL_UNIT}.timer から、5分ごと）。"
+        echo 'set -u'
+        echo "AGENT_USER='${AGENT_USER}'"
+        echo "LOG_ACL_FILES='${LOG_ACL_FILES}'"
+        echo "LOG_ACL_DIRS='${LOG_ACL_DIRS}'"
+        printf '%s\n' "$ADD_USER_ACL_FUNC"
+        cat <<'SCRIPT'
+# readable は、エージェントのユーザーの読み取りが、実効で付いているか。
+readable() {
+    line="$(getfacl -p --omit-header "$1" 2>/dev/null | grep "^user:${AGENT_USER}:")" || return 1
+    case "$line" in
+        *"#effective:"*) case "${line##*#effective:}" in *r*) return 0 ;; esac; return 1 ;;
+        user:*:r*) return 0 ;;
+    esac
+    return 1
+}
+for f in $LOG_ACL_FILES; do
+    [ -f "$f" ] && ! [ -L "$f" ] || continue
+    readable "$f" || add_user_acl "$f" r || true
+done
+for d in $LOG_ACL_DIRS; do
+    [ -d "$d" ] && ! [ -L "$d" ] || continue
+    find "$d" -type f 2>/dev/null | while IFS= read -r f; do
+        readable "$f" || add_user_acl "$f" r || true
+    done
+done
+exit 0
+SCRIPT
+    } > "$ACL_SCRIPT.new"
+    chmod 0755 "$ACL_SCRIPT.new"
+    mv -f "$ACL_SCRIPT.new" "$ACL_SCRIPT"
+    cat > "/etc/systemd/system/${ACL_UNIT}.service" <<UNIT
+[Unit]
+Description=WebProxied Agent: ログのローテーションの後に、読み取りの ACL を付け直す
+
+[Service]
+Type=oneshot
+ExecStart=${ACL_SCRIPT}
+UNIT
+    cat > "/etc/systemd/system/${ACL_UNIT}.timer" <<UNIT
+[Unit]
+Description=WebProxied Agent: ログの読み取りの ACL を、5分ごとに付け直す
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+    umask 027
+    systemctl daemon-reload
+    systemctl enable --now "${ACL_UNIT}.timer" >/dev/null 2>&1 || true
+}
+
+# remove_acl_timer は、読み取りを付け直すタイマーと命令を外す。
+remove_acl_timer() {
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now "${ACL_UNIT}.timer" >/dev/null 2>&1 || true
+    fi
+    rm -f "/etc/systemd/system/${ACL_UNIT}.service" "/etc/systemd/system/${ACL_UNIT}.timer" "$ACL_SCRIPT"
+    rmdir "$ACL_SCRIPT_DIR" 2>/dev/null || true
 }
 
 # dev_host は、URL の送り先が開発環境か（localhost・ループバック・プライベートIPv4・.localhost・.test・.internal）。
@@ -513,9 +705,17 @@ uninstall() {
     if command -v systemctl >/dev/null 2>&1; then
         systemctl disable --now webproxied-agent >/dev/null 2>&1 || true
     fi
+    remove_acl_timer
     for d in $LOG_DIRS $LOG_ACL_BEFORE; do
         remove_acl "$d"
     done
+    log_file_targets
+    for f in $LOG_FILE_TARGETS $LOG_FILES_BEFORE; do
+        remove_path_acl "$f"
+    done
+    if [ "$JOURNAL_BEFORE" = "$JOURNAL_GROUP_NAME" ]; then
+        gpasswd -d "$AGENT_USER" "$JOURNAL_GROUP_NAME" >/dev/null 2>&1 || true
+    fi
     sshd_targets
     for p in $SSHD_TARGETS $SSH_ACL_BEFORE; do
         remove_path_acl "$p"
@@ -533,7 +733,7 @@ uninstall() {
     echo "  ${PREFIX}"
     echo "  ${CONFIG_DIR}"
     echo "  ユーザー ${AGENT_USER}"
-    echo "  ログのディレクトリとSSHの設定の読み取り"
+    echo "  ログのディレクトリ・ファイルとSSHの設定の読み取り（${ACL_UNIT}.timer を含む）"
 }
 
 # agent_can_read は、エージェントのユーザーが、すべて読めるか（ディレクトリは、一覧と通過も要る）。

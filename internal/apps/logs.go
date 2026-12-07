@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"github.com/cloud-guild/webproxied-agent/internal/metrics"
 )
 
 const (
@@ -43,11 +45,11 @@ var logScanDirs = []struct{ dir, software string }{
 
 // LogCandidate は、ログの候補。
 type LogCandidate struct {
-	// Software は、nginx・apache のどれか。
+	// Software は、nginx・apache・php・php-fpm・mariadb・system のどれか。
 	Software string `json:"software"`
-	// Kind は、access・error のどれか。
+	// Kind は、access・error・slow・system・auth のどれか。
 	Kind string `json:"kind"`
-	// Path は、ログの絶対パス（設定の中のリンクのディレクトリは、/var/log の下の実体のパスにする）。
+	// Path は、ログの絶対パス（設定の中のリンクのディレクトリは、/var/log の下の実体のパスにする）。journald から読むものは journald。
 	Path string `json:"path"`
 	// Format は、アクセスログの形式（combined・common）。エラーログ・分からない形式・数えられない独自の形式は null。
 	Format *string `json:"format"`
@@ -174,6 +176,16 @@ func (s *state) scanLogs() {
 
 // logReason は、ログを開けなければ理由を返す（中身は読まない）。/var/log の外のログは not_allowed（エージェントは読まない）。
 func (s *state) logReason(p string) string {
+	if p == journalPath {
+		switch err := metrics.JournalReadable(s.root); {
+		case err == nil:
+			return ""
+		case errors.Is(err, fs.ErrNotExist):
+			return "not_found:" + p
+		default:
+			return "permission_denied:" + p
+		}
+	}
 	if !strings.HasPrefix(p, logDir) {
 		return "not_allowed:" + p
 	}
@@ -200,21 +212,29 @@ func (s *state) logReason(p string) string {
 // mergeLogs は、同じパスを1件にまとめ（形式は設定で分かったもの、ドメイン名は合わせる）、読めるかを確かめ、並べ、上限までにする。
 // 設定から見つけたものを先に、それぞれパスの順に並べる。
 func (s *state) mergeLogs(refs []logRef) []LogCandidate {
+	// 同じパスは1件にまとめる（journald だけは、system と auth を別にする）
+	key := func(r logRef) string {
+		if r.path == journalPath {
+			return r.path + "\x00" + r.kind
+		}
+		return r.path
+	}
 	byPath := map[string]*LogCandidate{}
 	config := map[string]bool{}
 	var order []string
 	for _, r := range refs {
-		c, ok := byPath[r.path]
+		k := key(r)
+		c, ok := byPath[k]
 		if !ok {
 			c = &LogCandidate{Software: r.software, Kind: r.kind, Path: r.path, ServerNames: []string{}}
-			byPath[r.path] = c
-			order = append(order, r.path)
+			byPath[k] = c
+			order = append(order, k)
 		}
 		if c.Format == nil && c.Kind == LogKindAccess && r.kind == LogKindAccess {
 			c.Format = r.format
 		}
 		c.ServerNames = addHosts(c.ServerNames, r.names...)
-		config[r.path] = config[r.path] || r.config
+		config[k] = config[k] || r.config
 	}
 
 	sort.SliceStable(order, func(i, j int) bool {
@@ -228,9 +248,9 @@ func (s *state) mergeLogs(refs []logRef) []LogCandidate {
 	}
 
 	out := make([]LogCandidate, 0, len(order))
-	for _, p := range order {
-		c := byPath[p]
-		if reason := s.logReason(p); reason != "" {
+	for _, k := range order {
+		c := byPath[k]
+		if reason := s.logReason(c.Path); reason != "" {
 			c.Error = &reason
 		} else {
 			c.Readable = true

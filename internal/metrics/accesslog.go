@@ -94,22 +94,25 @@ func (c *Collector) setLogs(specs []LogSpec, legacy bool) {
 		c.logs = &accessLogs{files: map[string]*logFile{}, windowStart: now}
 	}
 	c.logs.legacy = legacy
+	c.logs.journal = &journal{root: c.Root, run: c.Run}
 
 	wanted := map[string]bool{}
 	for _, spec := range specs {
 		if len(wanted) >= MaxAccessLogs {
 			break
 		}
-		if spec.Kind != LogKindAccess && spec.Kind != LogKindError {
+		if !countable(spec.Software, spec.Kind) {
+			// 知らないソフトウェア・種類は数えない
 			continue
 		}
-		if f, ok := c.logs.files[spec.Path]; ok && f.kind != spec.Kind {
-			// 種類が変わったら、数え直す
+		// 同じパスでも、種類ごとに数える（journald は、system と auth の両方がある）。ソフトウェアが変わったら、数え直す
+		key := logKey(spec.Path, spec.Kind)
+		if f, ok := c.logs.files[key]; ok && f.software != spec.Software {
 			f.close()
-			delete(c.logs.files, spec.Path)
+			delete(c.logs.files, key)
 		}
-		wanted[spec.Path] = true
-		if f, ok := c.logs.files[spec.Path]; ok {
+		wanted[key] = true
+		if f, ok := c.logs.files[key]; ok {
 			if f.format != spec.Format {
 				f.format = spec.Format
 				// 対応していない形式に変えたら、数えるのをやめる（戻したら、その時の末尾から読む）
@@ -121,22 +124,33 @@ func (c *Collector) setLogs(specs []LogSpec, legacy bool) {
 			continue
 		}
 
-		f := &logFile{path: spec.Path, kind: spec.Kind, format: spec.Format, startAtEnd: true, windowStart: now}
-		f.err = f.open()
-		c.logs.files[spec.Path] = f
+		f := &logFile{path: spec.Path, software: spec.Software, kind: spec.Kind, format: spec.Format, startAtEnd: true, windowStart: now}
+		if f.path == JournalPath {
+			f.err = c.logs.journal.start(f)
+		} else {
+			f.err = f.open()
+		}
+		c.logs.files[key] = f
 	}
 
-	for path, f := range c.logs.files {
-		if !wanted[path] {
+	for key, f := range c.logs.files {
+		if !wanted[key] {
 			f.close()
-			delete(c.logs.files, path)
+			delete(c.logs.files, key)
 		}
 	}
 }
 
+func logKey(path, kind string) string {
+	return path + "\x00" + kind
+}
+
 // accessLogs は、ログの読み取りの状態と、送る前の件数。
 type accessLogs struct {
+	// files は、パスと種類ごとのログ（logKey）。
 	files map[string]*logFile
+	// journal は、journald を読む（path が journald のログ）。
+	journal *journal
 	// legacy は、古いアプリの指定（access_logs）か。件数を合わせて metrics.access_log で送る。
 	legacy      bool
 	windowStart time.Time
@@ -150,7 +164,11 @@ type accessLogs struct {
 func (a *accessLogs) read(now time.Time) {
 	for _, f := range a.files {
 		before := f.counts
-		f.err = f.read()
+		if f.path == JournalPath {
+			f.err = a.journal.read(f)
+		} else {
+			f.err = f.read()
+		}
 		if f.kind == LogKindAccess {
 			a.total += f.counts[accessTotal] - before[accessTotal]
 			a.s5xx += f.counts[access5xx] - before[access5xx]
@@ -190,16 +208,15 @@ func (a *accessLogs) list(now time.Time) []Log {
 			reason := logReason(f.err, f.path)
 			l.Error = &reason
 		}
-		if f.kind == LogKindAccess {
-			l.Counts = AccessCounts{Total: f.counts[accessTotal], Status4xx: f.counts[access4xx], Status5xx: f.counts[access5xx]}
-		} else {
-			c := f.counts
-			l.Counts = ErrorCounts{Emerg: c[errEmerg], Alert: c[errAlert], Crit: c[errCrit], Error: c[errError], Warn: c[errWarn],
-				UpstreamTimeout: c[errUpstreamTimeout], UpstreamFailed: c[errUpstreamFailed], TooManyOpenFiles: c[errTooManyOpenFiles]}
-		}
+		l.Counts = f.countsJSON()
 		out = append(out, l)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Path != out[j].Path {
+			return out[i].Path < out[j].Path
+		}
+		return out[i].Kind < out[j].Kind
+	})
 
 	return out
 }
@@ -215,7 +232,7 @@ func (a *accessLogs) commit() {
 	a.windowStart = a.lastCollect
 	a.total, a.s5xx = 0, 0
 	for _, f := range a.files {
-		f.windowStart, f.counts = a.lastCollect, [numCounts]uint64{}
+		f.windowStart, f.counts, f.perIP = a.lastCollect, [numCounts]uint64{}, nil
 	}
 }
 
@@ -230,12 +247,18 @@ const headSize = 256
 
 // logFile は、1つのアクセスログ。ログの入れ替え（名前の変更）に備え、開いたままにして、入れ替わったら古い方を読み切ってから新しい方へ移る。
 type logFile struct {
-	path   string
-	kind   string
-	format string
+	path     string
+	software string
+	kind     string
+	format   string
 	// counts は、送る前の件数（access: total・4xx・5xx、error: 重大度とパターン）。windowStart は、数え始めた時刻
 	counts      [numCounts]uint64
 	windowStart time.Time
+	// perIP は、窓の中の、IPアドレスごとの SSH のログインの失敗の件数（最大の件数だけを送る。アドレスは送らない）
+	perIP map[string]uint64
+	// cursor・since は、journald の、前回に読んだ最後の記録と、カーソルが無いときに読み始める時刻（path が journald のとき）
+	cursor string
+	since  time.Time
 	// err は、前回の読み取りで読めなかった理由
 	err     error
 	f       *os.File

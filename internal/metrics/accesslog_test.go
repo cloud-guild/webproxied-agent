@@ -264,7 +264,7 @@ func TestAccessLogDeletedIsClosed(t *testing.T) {
 	for i := 0; i < maxMissing; i++ {
 		c.logs.collect(*now)
 	}
-	if c.logs.files[path].f != nil {
+	if c.logs.files[logKey(path, LogKindAccess)].f != nil {
 		t.Fatal("消えたログを開いたままにする")
 	}
 
