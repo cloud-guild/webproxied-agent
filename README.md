@@ -36,20 +36,21 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 | いつ | 何を |
 |---|---|
 | 1分ごと | CPU・ロードアベレージ・メモリ・スワップ・ディスク・プロセスの数・時刻の同期・OOMの回数・稼働時間・IPアドレス |
-| WebProxiedの画面で指定したとき | サービスの状態、アクセスログの件数と5xxの件数 |
-| 起動の後と、WebProxiedが求めたとき | パッケージの一覧・ミドルウェアの版・サービスの一覧・SSHの設定・再起動を待っている更新、画面で指定したディレクトリのアプリケーションのライブラリ（Composer・npm・WordPress）、アプリケーションのディレクトリの候補（パス・種類・ドメイン名・読めるか） |
+| WebProxiedの画面で指定したとき | サービスの状態、ログの件数（アクセスログ：件数・4xx・5xx、エラーログ：重大度ごとの件数と、上流のタイムアウト・接続の失敗・Too many open files の件数） |
+| 起動の後と、WebProxiedが求めたとき | パッケージの一覧・ミドルウェアの版・サービスの一覧・SSHの設定・再起動を待っている更新、画面で指定したディレクトリのアプリケーションのライブラリ（Composer・npm・WordPress）、アプリケーションのディレクトリの候補（パス・種類・ドメイン名・読めるか）、ログの候補（場所・種類・形式・ドメイン名・読めるか） |
 
 - 実行するコマンドは決まったもの（`dpkg`・`rpm`・`systemctl` など）だけで、時間と出力の量に上限があります。
 - ファイルの中身そのもの（`.env`・`wp-config.php` など）は送りません。ライブラリは、ロックファイルなどから名前と版だけを読みます。
 - WordPress では、本体の版（`wp-includes/version.php`）、プラグイン（`wp-content/plugins` の主ファイルの見出し）、mu-plugins（`wp-content/mu-plugins` の直下の `.php`）、テーマ（`style.css`）の名前と版を読みます。あわせて、3つのディレクトリそれぞれについて、読めたか・無いか・読めないものがあったかと、読めた数を送ります。主ファイルの無いプラグインのディレクトリ（消し残しなど）は、その数だけを送ります。
 - アプリケーションのディレクトリの候補は、Web サーバーの設定ファイル（nginx の `/etc/nginx/nginx.conf`、Apache の `/etc/apache2/apache2.conf`・`/etc/httpd/conf/httpd.conf` と、そこから include するもの）の公開ディレクトリ・ドメイン名と、よくある場所（`/var/www`・`/srv`・`/usr/share/nginx/html`・`/home/*/public_html`・`/home/*/www`）のディレクトリの名前だけを読んで探します。目印（WordPress の本体の `wp-includes`・`composer.lock`・`package-lock.json` など）があるかと、読めるかだけを確かめ、設定ファイル・ファイルの中身は送りません。root で実行するコマンド（`nginx -T` など）は使わず、読めない設定は飛ばします。探す時間は10秒まで、候補は50件までです。画面で「加える」を押すと、そのディレクトリのライブラリを読みます。
+- ログは、行を数えるだけで、ログの本文は送りません。読むのは `/var/log` の下のログだけです。ログの候補は、Web サーバーの設定ファイル（nginx の `access_log`・`error_log`・`log_format`、Apache の `CustomLog`・`ErrorLog`・`LogFormat`）と、よくある場所（`/var/log/nginx`・`/var/log/apache2`・`/var/log/httpd`）から探します。形式は、状態のコードの位置が combined・common と同じものだけを示します。
 - IPアドレスは、インターフェースに付いたものだけです（コンテナ・VPNのものは除きます）。EC2 のパブリックIPのように、サーバーの外で付くアドレスは見えません。
 
 ## 読めないとき
 
 エージェントは専用のユーザーで動くため、そのユーザーが読めないものは「確認できず」になります。
 
-- **アクセスログ**：導入スクリプトが、nginx・Apache のログのディレクトリ（`/var/log/nginx`・`apache2`・`httpd`）に、読み取りだけの権限を足します。ほかの場所のログは、読み取りの権限を与えてください。
+- **ログ**：導入スクリプトが、nginx・Apache のログのディレクトリ（`/var/log/nginx`・`apache2`・`httpd`）に、読み取りだけの権限を足します。`/var/log` の下のほかの場所のログは、読み取りの権限を与えてください（`/var/log` の外のログは読みません）。
 - **SSHの設定（RHEL系）**：`/etc/ssh/sshd_config` などが root だけ読める権限のため、そのままでは読めません。導入スクリプトが、読めないもの（`sshd_config`・`sshd_config.d` と、その中の `*.conf`）にだけ、読み取りの権限を足します（`sshd_config.d` には、後から足したファイルに引き継ぐ権限も足します）。すでに `webproxied-agent` の ACL を付けているものは変えません。
   - `openssh-server` を更新すると、ファイルの権限が戻り、読めなくなることがあります。WebProxiedの画面でSSHの設定が「確認できず」になったら、導入のコマンドを実行し直してください。
   - ACL を足すと、`ls`・`stat` で表示される権限が `0600` から `0640` のように変わります（実際にグループが読めるようにはなりません）。CIS・OpenSCAP などの「`sshd_config` の権限は 0600」の確認で指摘されて気になる場合は、`--uninstall`（または `sudo setfacl -x u:webproxied-agent <ファイル>`）で外せます。外すと、画面のSSHの設定は「確認できず」になります。

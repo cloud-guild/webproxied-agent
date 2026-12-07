@@ -1,7 +1,7 @@
 package apps
 
-// Web サーバー（nginx・Apache）の設定ファイルから、公開ディレクトリとドメイン名を読む。
-// 完全なパーサーではなく、候補を見つけるのに要るもの（server・VirtualHost・root・DocumentRoot・ドメイン名・include）だけを読む。
+// Web サーバー（nginx・Apache）の設定ファイルから、公開ディレクトリとドメイン名と、ログの場所・形式を読む。
+// 完全なパーサーではなく、候補を見つけるのに要るもの（server・VirtualHost・root・DocumentRoot・ドメイン名・include・ログ）だけを読む。
 // 壊れた設定でも止まらないよう、読めないもの・形の違うものは飛ばす。
 
 import (
@@ -308,6 +308,17 @@ type nginxReader struct {
 	fsys  *state
 	files *configFiles
 	roots []webRoot
+
+	// formats は、log_format の名前と定義。logs は、見つけたログ（形式とドメイン名は、読み終えてから決める）。
+	formats map[string]string
+	logs    []nginxLog
+}
+
+// nginxLog は、access_log・error_log。
+type nginxLog struct {
+	kind, path, format string
+	// srv は、書かれていた server { }（http の直下などなら nil）。
+	srv *nginxServer
 }
 
 // nginxServer は、読んでいる server { } の値。
@@ -320,9 +331,68 @@ type nginxServer struct {
 
 func (r *nginxReader) read() []webRoot {
 	r.files = newConfigFiles(r.fsys)
+	r.formats = map[string]string{}
 	r.file(nginxConfig, 0, nil)
 
+	for _, l := range r.logs {
+		ref := logRef{software: LogSoftwareNginx, kind: l.kind, path: r.fsys.logPath(l.path, nginxPrefix), config: true}
+		if l.srv != nil {
+			ref.names = l.srv.names
+		}
+		if l.kind == LogKindAccess {
+			ref.format = formatLabel(l.format, r.formats[l.format])
+		}
+		r.fsys.addLog(ref)
+	}
+
 	return r.roots
+}
+
+// logDirective は、access_log・error_log・log_format を読む（ほかなら false）。
+func (r *nginxReader) logDirective(n nginxNode, srv *nginxServer) bool {
+	if n.hasBlock {
+		return false
+	}
+	switch n.name {
+	case "log_format":
+		if len(n.args) >= 2 {
+			def := n.args[1:]
+			if strings.HasPrefix(def[0], "escape=") {
+				def = def[1:]
+			}
+			if _, ok := r.formats[n.args[0]]; !ok {
+				r.formats[n.args[0]] = strings.Join(def, "")
+			}
+		}
+	case "access_log":
+		// access_log path [format [buffer=… …]]（off・syslog:・変数を含むものは読まない）
+		if len(n.args) >= 1 && usableLogPath(n.args[0]) {
+			format := "combined"
+			if len(n.args) >= 2 && !strings.Contains(n.args[1], "=") {
+				format = n.args[1]
+			}
+			r.logs = append(r.logs, nginxLog{kind: LogKindAccess, path: n.args[0], format: format, srv: srv})
+		}
+	case "error_log":
+		if len(n.args) >= 1 && usableLogPath(n.args[0]) {
+			r.logs = append(r.logs, nginxLog{kind: LogKindError, path: n.args[0], srv: srv})
+		}
+	default:
+		return false
+	}
+
+	return true
+}
+
+// logsIn は、server { } の中の location・if などの中のログを読む（ログだけ。入れ子も読む）。
+func (r *nginxReader) logsIn(nodes []nginxNode, srv *nginxServer) {
+	for _, n := range nodes {
+		if n.hasBlock {
+			r.logsIn(n.block, srv)
+			continue
+		}
+		r.logDirective(n, srv)
+	}
 }
 
 func (r *nginxReader) file(p string, depth int, srv *nginxServer) {
@@ -340,6 +410,9 @@ func (r *nginxReader) walk(nodes []nginxNode, depth int, srv *nginxServer) {
 	for _, n := range nodes {
 		if r.fsys.stopped() {
 			return
+		}
+		if r.logDirective(n, srv) {
+			continue
 		}
 		switch {
 		case n.name == "include" && !n.hasBlock && len(n.args) > 0:
@@ -368,8 +441,10 @@ func (r *nginxReader) walk(nodes []nginxNode, depth int, srv *nginxServer) {
 					srv.locationRoot = c.args[0]
 				}
 			}
+			r.logsIn(n.block, srv)
 		case srv != nil && n.hasBlock:
-			// ほかの location・if などの中の root は読まない
+			// ほかの location・if などの中の root は読まない（ログは読む）
+			r.logsIn(n.block, srv)
 		case srv != nil && n.name == "server_name":
 			srv.names = addHosts(srv.names, n.args...)
 		case srv != nil && n.name == "root" && len(n.args) == 1 && srv.root == "":
@@ -392,6 +467,20 @@ type apacheReader struct {
 	sections []string
 	vhost    *apacheVhost
 	global   string
+
+	// logDir は、${APACHE_LOG_DIR} の値（Debian・Ubuntu の envvars）。
+	logDir string
+	// formats は、LogFormat の名前と定義。logs は、見つけたログ（形式とドメイン名は、読み終えてから決める）。
+	formats map[string]string
+	logs    []apacheLog
+}
+
+// apacheLog は、CustomLog・TransferLog・ErrorLog。
+type apacheLog struct {
+	kind, path string
+	// format は、CustomLog の形式（名前か定義）。TransferLog は空。
+	format string
+	vhost  *apacheVhost
 }
 
 type apacheVhost struct {
@@ -403,14 +492,67 @@ func (r *apacheReader) read() []webRoot {
 	r.files = newConfigFiles(r.fsys)
 	for _, conf := range apacheConfigs {
 		r.serverRoot, r.sections, r.vhost, r.global = conf.serverRoot, nil, nil, ""
+		r.formats, r.logs, r.logDir = map[string]string{}, nil, r.envLogDir(conf.serverRoot)
 		r.file(conf.file, 0)
 		r.closeVhost()
 		if r.global != "" {
 			r.roots = append(r.roots, webRoot{dir: r.global, source: SourceApache})
 		}
+		r.addLogs()
 	}
 
 	return r.roots
+}
+
+// envLogDir は、Debian・Ubuntu の envvars の APACHE_LOG_DIR（無ければ /var/log/apache2）。
+func (r *apacheReader) envLogDir(serverRoot string) string {
+	dir := "/var/log/apache2"
+	data, err := os.ReadFile(r.fsys.sys(serverRoot + "/envvars"))
+	if err != nil || len(data) > maxConfigSize {
+		return dir
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), "export APACHE_LOG_DIR=")
+		if !ok {
+			continue
+		}
+		v = strings.ReplaceAll(strings.Trim(v, `"'`), "$SUFFIX", "")
+		if usableRoot(v) {
+			dir = path.Clean(v)
+		}
+	}
+
+	return dir
+}
+
+// addLogs は、見つけたログの形式とドメイン名を決めて、候補に加える。
+func (r *apacheReader) addLogs() {
+	for _, l := range r.logs {
+		ref := logRef{software: LogSoftwareApache, kind: l.kind, path: r.fsys.logPath(l.path, r.serverRoot), config: true}
+		if l.vhost != nil {
+			ref.names = l.vhost.names
+		}
+		if l.kind == LogKindAccess && l.format != "" {
+			if def, ok := r.formats[l.format]; ok {
+				ref.format = formatLabel(l.format, def)
+			} else if strings.Contains(l.format, "%") {
+				ref.format = formatLabel("", l.format)
+			} else {
+				ref.format = formatLabel(l.format, "")
+			}
+		}
+		r.fsys.addLog(ref)
+	}
+}
+
+// logPathArg は、ログのパスの値（${APACHE_LOG_DIR} を置き換える）。使えないもの（パイプ・syslog・ほかの変数）は空。
+func (r *apacheReader) logPathArg(p string) string {
+	p = strings.ReplaceAll(p, "${APACHE_LOG_DIR}", r.logDir)
+	if !usableLogPath(p) {
+		return ""
+	}
+
+	return p
 }
 
 func (r *apacheReader) file(p string, depth int) {
@@ -490,6 +632,29 @@ func (r *apacheReader) line(line string, depth int) {
 	case "serveralias":
 		if r.vhost != nil {
 			r.vhost.names = addHosts(r.vhost.names, args...)
+		}
+	case "logformat":
+		// LogFormat "定義" 名前（名前の無いものは TransferLog の形式。読まない）
+		if len(args) >= 2 {
+			r.formats[args[1]] = args[0]
+		}
+	case "customlog":
+		if len(args) >= 2 {
+			if p := r.logPathArg(args[0]); p != "" {
+				r.logs = append(r.logs, apacheLog{kind: LogKindAccess, path: p, format: args[1], vhost: r.vhost})
+			}
+		}
+	case "transferlog":
+		if len(args) >= 1 {
+			if p := r.logPathArg(args[0]); p != "" {
+				r.logs = append(r.logs, apacheLog{kind: LogKindAccess, path: p, vhost: r.vhost})
+			}
+		}
+	case "errorlog":
+		if len(args) >= 1 {
+			if p := r.logPathArg(args[0]); p != "" {
+				r.logs = append(r.logs, apacheLog{kind: LogKindError, path: p, vhost: r.vhost})
+			}
 		}
 	}
 }

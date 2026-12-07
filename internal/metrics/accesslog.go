@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// MaxAccessLogs は、読むアクセスログの数の上限。
+// MaxAccessLogs は、読むログ（アクセスログ・エラーログ）の数の上限。
 const MaxAccessLogs = 20
 
 // AccessLogDir は、読んでよいアクセスログの場所（アプリの応答で、任意のファイルを読ませない）。
@@ -65,8 +65,22 @@ func allowedTarget(resolved string) bool {
 // maxMissing は、ログが消えたまま作り直されないとき、古いログを閉じるまでの集計の回数（消えたファイルの容量を解放する）。
 const maxMissing = 3
 
-// SetAccessLogs は、読むアクセスログを決める（アプリの応答の access_logs）。新しいログは、今の末尾から読む。
+// SetAccessLogs は、読むアクセスログを決める（古いアプリの応答の access_logs）。件数は metrics.access_log で送る。
 func (c *Collector) SetAccessLogs(specs []AccessLogSpec) {
+	logs := make([]LogSpec, 0, len(specs))
+	for _, spec := range specs {
+		logs = append(logs, LogSpec{Path: spec.Path, Kind: LogKindAccess, Format: spec.Format})
+	}
+	c.setLogs(logs, true)
+}
+
+// SetLogs は、読むログを決める（アプリの応答の logs）。件数は、ログごとに metrics.logs で送る。
+func (c *Collector) SetLogs(specs []LogSpec) {
+	c.setLogs(specs, false)
+}
+
+// setLogs は、読むログを決める。新しいログは、今の末尾から読む。legacy なら、アクセスログの件数を合わせて metrics.access_log で送る。
+func (c *Collector) setLogs(specs []LogSpec, legacy bool) {
 	if len(specs) == 0 {
 		if c.logs != nil {
 			c.logs.close()
@@ -75,14 +89,24 @@ func (c *Collector) SetAccessLogs(specs []AccessLogSpec) {
 		return
 	}
 
+	now := c.Now()
 	if c.logs == nil {
-		c.logs = &accessLogs{files: map[string]*logFile{}, windowStart: c.Now()}
+		c.logs = &accessLogs{files: map[string]*logFile{}, windowStart: now}
 	}
+	c.logs.legacy = legacy
 
 	wanted := map[string]bool{}
 	for _, spec := range specs {
 		if len(wanted) >= MaxAccessLogs {
 			break
+		}
+		if spec.Kind != LogKindAccess && spec.Kind != LogKindError {
+			continue
+		}
+		if f, ok := c.logs.files[spec.Path]; ok && f.kind != spec.Kind {
+			// 種類が変わったら、数え直す
+			f.close()
+			delete(c.logs.files, spec.Path)
 		}
 		wanted[spec.Path] = true
 		if f, ok := c.logs.files[spec.Path]; ok {
@@ -97,8 +121,8 @@ func (c *Collector) SetAccessLogs(specs []AccessLogSpec) {
 			continue
 		}
 
-		f := &logFile{path: spec.Path, format: spec.Format, startAtEnd: true}
-		f.open()
+		f := &logFile{path: spec.Path, kind: spec.Kind, format: spec.Format, startAtEnd: true, windowStart: now}
+		f.err = f.open()
 		c.logs.files[spec.Path] = f
 	}
 
@@ -110,33 +134,78 @@ func (c *Collector) SetAccessLogs(specs []AccessLogSpec) {
 	}
 }
 
-// accessLogs は、アクセスログの読み取りの状態と、送る前の件数。
+// accessLogs は、ログの読み取りの状態と、送る前の件数。
 type accessLogs struct {
-	files       map[string]*logFile
+	files map[string]*logFile
+	// legacy は、古いアプリの指定（access_logs）か。件数を合わせて metrics.access_log で送る。
+	legacy      bool
 	windowStart time.Time
+	// total・s5xx は、metrics.access_log で送る、アクセスログを合わせた件数。
 	total, s5xx uint64
 	// lastCollect は、集計した時刻（送信に成功したら、次の期間の始まりにする）
 	lastCollect time.Time
 }
 
+// read は、すべてのログの、前回から後に追記された行を数える。
+func (a *accessLogs) read(now time.Time) {
+	for _, f := range a.files {
+		before := f.counts
+		f.err = f.read()
+		if f.kind == LogKindAccess {
+			a.total += f.counts[accessTotal] - before[accessTotal]
+			a.s5xx += f.counts[access5xx] - before[access5xx]
+		}
+	}
+	a.lastCollect = now
+}
+
+// collect は、ログを読み、アクセスログを合わせた件数を返す（metrics.access_log）。
 func (a *accessLogs) collect(now time.Time) *AccessLog {
+	a.read(now)
+	return a.accessLog(now)
+}
+
+func (a *accessLogs) accessLog(now time.Time) *AccessLog {
 	out := &AccessLog{}
 	for _, f := range a.files {
-		total, s5xx, err := f.read()
-		a.total += total
-		a.s5xx += s5xx
-		if err != nil {
+		if f.err != nil && f.kind == LogKindAccess {
 			out.Unreadable = append(out.Unreadable, f.path)
 		}
 	}
 	sort.Strings(out.Unreadable)
 
-	a.lastCollect = now
 	out.WindowStart = a.windowStart.UTC()
-	out.WindowSeconds = int64(now.Sub(a.windowStart).Round(time.Second) / time.Second)
+	out.WindowSeconds = seconds(now.Sub(a.windowStart))
 	out.Total, out.Status5xx = a.total, a.s5xx
 
 	return out
+}
+
+// list は、ログごとの件数を返す（metrics.logs。パスの順）。
+func (a *accessLogs) list(now time.Time) []Log {
+	out := make([]Log, 0, len(a.files))
+	for _, f := range a.files {
+		l := Log{Path: f.path, Kind: f.kind, WindowStart: f.windowStart.UTC(), WindowSeconds: seconds(now.Sub(f.windowStart)), Readable: f.err == nil}
+		if f.err != nil {
+			reason := logReason(f.err, f.path)
+			l.Error = &reason
+		}
+		if f.kind == LogKindAccess {
+			l.Counts = AccessCounts{Total: f.counts[accessTotal], Status4xx: f.counts[access4xx], Status5xx: f.counts[access5xx]}
+		} else {
+			c := f.counts
+			l.Counts = ErrorCounts{Emerg: c[errEmerg], Alert: c[errAlert], Crit: c[errCrit], Error: c[errError], Warn: c[errWarn],
+				UpstreamTimeout: c[errUpstreamTimeout], UpstreamFailed: c[errUpstreamFailed], TooManyOpenFiles: c[errTooManyOpenFiles]}
+		}
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+
+	return out
+}
+
+func seconds(d time.Duration) int64 {
+	return int64(d.Round(time.Second) / time.Second)
 }
 
 func (a *accessLogs) commit() {
@@ -145,6 +214,9 @@ func (a *accessLogs) commit() {
 	}
 	a.windowStart = a.lastCollect
 	a.total, a.s5xx = 0, 0
+	for _, f := range a.files {
+		f.windowStart, f.counts = a.lastCollect, [numCounts]uint64{}
+	}
 }
 
 func (a *accessLogs) close() {
@@ -158,8 +230,14 @@ const headSize = 256
 
 // logFile は、1つのアクセスログ。ログの入れ替え（名前の変更）に備え、開いたままにして、入れ替わったら古い方を読み切ってから新しい方へ移る。
 type logFile struct {
-	path    string
-	format  string
+	path   string
+	kind   string
+	format string
+	// counts は、送る前の件数（access: total・4xx・5xx、error: 重大度とパターン）。windowStart は、数え始めた時刻
+	counts      [numCounts]uint64
+	windowStart time.Time
+	// err は、前回の読み取りで読めなかった理由
+	err     error
 	f       *os.File
 	offset  int64
 	partial []byte
@@ -174,12 +252,18 @@ type logFile struct {
 	head []byte
 }
 
-var errNotAllowed = errors.New("読めないログです")
+var (
+	errNotAllowed  = errors.New("読めないログです")
+	errUnsupported = errors.New("対応していない形式です")
+)
 
 // open は、ログを開く。
 func (l *logFile) open() error {
-	if !ValidAccessLogPath(l.path) || !supportedFormats[l.format] {
+	if !ValidAccessLogPath(l.path) {
 		return errNotAllowed
+	}
+	if l.kind == LogKindAccess && !supportedFormats[l.format] {
+		return errUnsupported
 	}
 
 	// シンボリックリンクの先も、許された場所の中に限る
@@ -243,20 +327,18 @@ func (l *logFile) close() {
 	}
 }
 
-// read は、前回から後に追記された行を数える。
-func (l *logFile) read() (total, s5xx uint64, err error) {
+// read は、前回から後に追記された行を数える（counts に足す）。
+func (l *logFile) read() error {
 	if l.f == nil {
 		if err := l.open(); err != nil {
-			return 0, 0, err
+			return err
 		}
 	}
 
 	// 今開いているファイルの続きを読む（入れ替わっていても、古い方の残りを先に読み切る）
-	t, s, err := l.drain()
-	total, s5xx = total+t, s5xx+s
-	if err != nil {
+	if err := l.drain(); err != nil {
 		l.close()
-		return total, s5xx, err
+		return err
 	}
 
 	current, statErr := os.Stat(l.path)
@@ -275,19 +357,17 @@ func (l *logFile) read() (total, s5xx uint64, err error) {
 		l.close()
 		l.startAtEnd = false
 		if err := l.open(); err != nil {
-			return total, s5xx, err
+			return err
 		}
-		t, s, err := l.drain()
-		total, s5xx = total+t, s5xx+s
-		if err != nil {
+		if err := l.drain(); err != nil {
 			l.close()
-			return total, s5xx, err
+			return err
 		}
 	default:
 		l.missing = 0
 	}
 
-	return total, s5xx, nil
+	return nil
 }
 
 // truncated は、中身を空にして入れ替えた（copytruncate）か。大きさが前回より小さいか、先頭が控えと違えば、入れ替えたとみなす。
@@ -317,10 +397,10 @@ func (l *logFile) rememberHead(size int64) {
 }
 
 // drain は、offset から末尾まで読み、終わりまで書かれた行を数える（途中までの行は、次に回す）。
-func (l *logFile) drain() (total, s5xx uint64, err error) {
+func (l *logFile) drain() error {
 	info, err := l.f.Stat()
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
 	if l.truncated(info.Size()) {
 		// 中身を空にして入れ替えた（copytruncate）。先頭から読み直す
@@ -365,19 +445,14 @@ func (l *logFile) drain() (total, s5xx uint64, err error) {
 				line = append(l.partial, line...)
 				l.partial = nil
 			}
-			if status, ok := ParseStatus(line); ok {
-				total++
-				if status >= 500 && status <= 599 {
-					s5xx++
-				}
-			}
+			l.countLine(line)
 		}
 
 		if readErr == io.EOF {
-			return total, s5xx, nil
+			return nil
 		}
 		if readErr != nil {
-			return total, s5xx, readErr
+			return readErr
 		}
 	}
 }
