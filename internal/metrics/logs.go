@@ -65,8 +65,12 @@ type Log struct {
 	Readable      bool      `json:"readable"`
 	// Error は、読めなかったときだけ（permission_denied:<パス>・not_found:<パス>・not_allowed:<パス>・unsupported_format:<パス>・read_error:<パス>）。
 	Error *string `json:"error"`
-	// Counts は、AccessCounts か ErrorCounts。
+	// Counts は、ソフトウェアと種類ごとの件数（AccessCounts・ErrorCounts など）。
 	Counts any `json:"counts"`
+	// Patterns は、アクセスログ以外の、伏せた型ごとの件数（多いものから最大20件）。
+	Patterns *[]Pattern `json:"patterns,omitempty"`
+	// TopRequests は、アクセスログの、リクエストごとの件数（多いものから最大20件）。
+	TopRequests *[]Request `json:"top_requests,omitempty"`
 }
 
 // AccessCounts は、アクセスログの件数。
@@ -109,6 +113,9 @@ const (
 
 // countLine は、1行を数える（ソフトウェアと種類ごとの数え方）。
 func (l *logFile) countLine(line []byte) {
+	if l.kind != LogKindAccess {
+		l.countPattern(line)
+	}
 	switch {
 	case l.kind == LogKindAccess:
 		status, ok := ParseStatus(line)
@@ -122,6 +129,8 @@ func (l *logFile) countLine(line []byte) {
 		case status >= 500 && status <= 599:
 			l.counts[access5xx]++
 		}
+		l.countRequest(line, status)
+		return
 	case l.software == "php":
 		l.countPHP(line)
 	case l.software == "php-fpm" && l.kind == LogKindError:

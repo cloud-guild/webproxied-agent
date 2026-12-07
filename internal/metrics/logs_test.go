@@ -82,13 +82,24 @@ func TestLogs(t *testing.T) {
 	}
 	str := func(s string) *string { return &s }
 	start := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+	noPatterns, noRequests := &[]Pattern{}, &[]Request{}
 	want := []Log{
-		{Path: access, Kind: "access", WindowStart: start, WindowSeconds: 60, Readable: true, Counts: AccessCounts{Total: 4, Status4xx: 2, Status5xx: 1}},
+		{Path: access, Kind: "access", WindowStart: start, WindowSeconds: 60, Readable: true, Counts: AccessCounts{Total: 4, Status4xx: 2, Status5xx: 1},
+			TopRequests: &[]Request{{"GET", "/", "4xx", 2}, {"GET", "/", "2xx", 1}, {"GET", "/", "5xx", 1}}},
 		{Path: errorLog, Kind: "error", WindowStart: start, WindowSeconds: 60, Readable: true,
-			Counts: ErrorCounts{Emerg: 1, Alert: 1, Crit: 1, Error: 2, Warn: 1, UpstreamTimeout: 1, UpstreamFailed: 1, TooManyOpenFiles: 1}},
-		{Path: filepath.Join(dir, "json.log"), Kind: "access", WindowStart: start, WindowSeconds: 60, Error: str("unsupported_format:" + filepath.Join(dir, "json.log")), Counts: AccessCounts{}},
-		{Path: filepath.Join(dir, "missing.log"), Kind: "error", WindowStart: start, WindowSeconds: 60, Error: str("not_found:" + filepath.Join(dir, "missing.log")), Counts: ErrorCounts{}},
-		{Path: "/etc/passwd", Kind: "error", WindowStart: start, WindowSeconds: 60, Error: str("not_allowed:/etc/passwd"), Counts: ErrorCounts{}},
+			Counts: ErrorCounts{Emerg: 1, Alert: 1, Crit: 1, Error: 2, Warn: 1, UpstreamTimeout: 1, UpstreamFailed: 1, TooManyOpenFiles: 1},
+			Patterns: &[]Pattern{
+				{"x", str("alert"), 1},
+				{"accept4() failed (<n>: Too many open files)", str("crit"), 1},
+				{"x", str("emerg"), 1},
+				{"connect() failed (<n>: Connection refused) while connecting to upstream", str("error"), 1},
+				{"upstream timed out (<n>: Connection timed out) while reading response header from upstream", str("error"), 1},
+				{"x", str("notice"), 1},
+				{"x", str("warn"), 1},
+			}},
+		{Path: filepath.Join(dir, "json.log"), Kind: "access", WindowStart: start, WindowSeconds: 60, Error: str("unsupported_format:" + filepath.Join(dir, "json.log")), Counts: AccessCounts{}, TopRequests: noRequests},
+		{Path: filepath.Join(dir, "missing.log"), Kind: "error", WindowStart: start, WindowSeconds: 60, Error: str("not_found:" + filepath.Join(dir, "missing.log")), Counts: ErrorCounts{}, Patterns: noPatterns},
+		{Path: "/etc/passwd", Kind: "error", WindowStart: start, WindowSeconds: 60, Error: str("not_allowed:/etc/passwd"), Counts: ErrorCounts{}, Patterns: noPatterns},
 	}
 	// パスの順（/etc/passwd は先）
 	want = append(want[len(want)-1:], want[:len(want)-1]...)
@@ -103,7 +114,8 @@ func TestLogs(t *testing.T) {
 	m = c.Collect(t.Context())
 	for _, l := range m.Logs {
 		if l.Path == errorLog {
-			if l.Counts != (ErrorCounts{Error: 1}) || l.WindowSeconds != 60 || !l.WindowStart.Equal(start.Add(time.Minute)) {
+			if l.Counts != (ErrorCounts{Error: 1}) || l.WindowSeconds != 60 || !l.WindowStart.Equal(start.Add(time.Minute)) ||
+				mustJSON(t, l.Patterns) != `[{"template":"x","level":"error","count":1}]` {
 				t.Fatalf("got %+v", l)
 			}
 		}
@@ -113,7 +125,8 @@ func TestLogs(t *testing.T) {
 	appendLog(t, errorLog, "2026/12/07 10:02:00 [error] 1#1: x\n")
 	*now = now.Add(time.Minute)
 	for _, l := range c.Collect(t.Context()).Logs {
-		if l.Path == errorLog && (l.Counts != (ErrorCounts{Error: 2}) || l.WindowSeconds != 120) {
+		if l.Path == errorLog && (l.Counts != (ErrorCounts{Error: 2}) || l.WindowSeconds != 120 ||
+			mustJSON(t, l.Patterns) != `[{"template":"x","level":"error","count":2}]`) {
 			t.Fatalf("got %+v", l)
 		}
 	}
