@@ -76,3 +76,19 @@ func TestUpdateRequest(t *testing.T) {
 		t.Fatalf("キーが無いのに依頼がある: %+v %v", res, err)
 	}
 }
+
+// logs: 応答に無ければ nil（access_logs を使う）、空の配列なら数えるのをやめる
+func TestResponseLogs(t *testing.T) {
+	var absent, cleared, set Response
+	json.Unmarshal([]byte(`{"access_logs":[]}`), &absent)
+	json.Unmarshal([]byte(`{"logs":[]}`), &cleared)
+	json.Unmarshal([]byte(`{"logs":[{"path":"/var/log/nginx/error.log","software":"nginx","kind":"error"},{"path":"/var/log/nginx/access.log","software":"nginx","kind":"access","format":"combined"}]}`), &set)
+
+	if absent.Logs != nil || cleared.Logs == nil || len(cleared.Logs) != 0 {
+		t.Errorf("absent: %+v cleared: %+v", absent, cleared)
+	}
+	want := []Log{{Path: "/var/log/nginx/error.log", Software: "nginx", Kind: "error"}, {Path: "/var/log/nginx/access.log", Software: "nginx", Kind: "access", Format: "combined"}}
+	if len(set.Logs) != 2 || set.Logs[0] != want[0] || set.Logs[1] != want[1] {
+		t.Errorf("set: %+v", set.Logs)
+	}
+}

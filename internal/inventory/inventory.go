@@ -40,6 +40,9 @@ type Inventory struct {
 	// AppCandidates は、アプリケーションのディレクトリの候補（Web サーバーの設定・よくある場所から見つけたもの）。
 	// いつも送る（1件も無いときは空の配列。前回の探索が終わっていないときは null＝送り先は前の候補を残す）。
 	AppCandidates []apps.Candidate `json:"app_candidates"`
+	// LogCandidates は、ログの候補（Web サーバーの設定・よくある場所から見つけたもの）。app_candidates と同じく、いつも送る
+	// （1件も無いときは空の配列。前回の探索が終わっていないときは null＝送り先は前の候補を残す）。
+	LogCandidates []apps.LogCandidate `json:"log_candidates"`
 	// SSH は、sshd の設定（ログインに関わるもの）。Reboot は、再起動を待っている更新。どちらも、いつも送る（古い版には無い）
 	SSH    *sshd.Status   `json:"ssh,omitempty"`
 	Reboot *reboot.Status `json:"reboot,omitempty"`
@@ -106,10 +109,10 @@ func (c *Collector) Collect(ctx context.Context) Inventory {
 	inv.Services = c.services(ctx)
 	inv.SSH = sshd.Collect(c.Root, c.has("sshd"))
 	inv.Reboot = (&reboot.Collector{Root: c.Root, Run: c.Run, LookPath: c.LookPath}).Collect(ctx, inv.OSRelease.ID, inv.OSRelease.IDLike)
-	inv.AppCandidates = []apps.Candidate{}
+	inv.AppCandidates, inv.LogCandidates = []apps.Candidate{}, []apps.LogCandidate{}
 	if c.Candidates != nil {
 		// 前回の探索が終わっていなければ nil（null を送り、送り先は前の候補を残す）
-		inv.AppCandidates = c.Candidates.Discover(ctx)
+		inv.AppCandidates, inv.LogCandidates = c.Candidates.DiscoverAll(ctx)
 	}
 
 	return inv

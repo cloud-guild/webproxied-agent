@@ -130,6 +130,7 @@ type hit struct {
 type state struct {
 	mu       sync.Mutex
 	hits     []hit
+	logs     []logRef
 	stop     bool
 	cache    map[string]*markers
 	scans    int
@@ -155,12 +156,19 @@ func (s *state) add(h hit) {
 // 前回の探索がまだ終わっていない（応答の無いマウントなど）ときは、探さずに nil を返す
 // （送り先は、配列でない値を「キーが無い」と同じに扱い、前の候補を残す）。
 func (d *Discoverer) Discover(ctx context.Context) []Candidate {
+	apps, _ := d.DiscoverAll(ctx)
+	return apps
+}
+
+// DiscoverAll は、アプリケーションのディレクトリの候補と、ログの候補を探す（Web サーバーの設定は、1回だけ読む）。
+// 前回の探索がまだ終わっていないときは、どちらも nil を返す。
+func (d *Discoverer) DiscoverAll(ctx context.Context) ([]Candidate, []LogCandidate) {
 	if d.running != nil {
 		select {
 		case <-d.running:
 			d.running = nil
 		default:
-			return nil
+			return nil, nil
 		}
 	}
 
@@ -197,9 +205,10 @@ func (d *Discoverer) Discover(ctx context.Context) []Candidate {
 	s.mu.Lock()
 	s.stop = true
 	hits := slices.Clone(s.hits)
+	logs := slices.Clone(s.logs)
 	s.mu.Unlock()
 
-	return merge(hits)
+	return merge(hits), s.mergeLogs(logs)
 }
 
 func (s *state) run(ctx context.Context) {
@@ -210,6 +219,9 @@ func (s *state) run(ctx context.Context) {
 	}
 	if len(roots) > maxRoots {
 		roots = roots[:maxRoots]
+	}
+	if !s.stopped() && ctx.Err() == nil {
+		s.scanLogs()
 	}
 
 	for _, r := range roots {

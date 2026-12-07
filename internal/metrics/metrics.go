@@ -29,8 +29,10 @@ type Metrics struct {
 	UptimeSeconds *int64     `json:"uptime_seconds"`
 	// ServicesWatched は、アプリが指定したサービスの状態（指定が無ければ送らない）。
 	ServicesWatched []WatchedService `json:"services_watched,omitempty"`
-	// AccessLog は、アクセスログの件数と5xxの件数（指定が無ければ送らない）。
+	// AccessLog は、アクセスログの件数と5xxの件数（古いアプリの指定 access_logs のときだけ送る）。
 	AccessLog *AccessLog `json:"access_log,omitempty"`
+	// Logs は、ログごとの件数（アプリの指定 logs のときだけ送る）。
+	Logs []Log `json:"logs,omitempty"`
 }
 
 // CPU は、前回の集計から後のCPUの使用率（%）。
@@ -120,13 +122,19 @@ func (c *Collector) Collect(ctx context.Context) *Metrics {
 		m.ServicesWatched = c.watchedServices(ctx)
 	}
 	if c.logs != nil {
-		m.AccessLog = c.logs.collect(c.Now())
+		now := c.Now()
+		c.logs.read(now)
+		if c.logs.legacy {
+			m.AccessLog = c.logs.accessLog(now)
+		} else {
+			m.Logs = c.logs.list(now)
+		}
 	}
 
 	return m
 }
 
-// Commit は、送信に成功したら呼ぶ（アクセスログの件数を数え直す）。失敗したら呼ばず、次の送信で合わせて送る。
+// Commit は、送信に成功したら呼ぶ（ログの件数を数え直す）。失敗したら呼ばず、次の送信で合わせて送る。
 func (c *Collector) Commit() {
 	if c.logs != nil {
 		c.logs.commit()

@@ -28,8 +28,10 @@ type Response struct {
 	InventoryDue bool `json:"inventory_due"`
 	// WatchServices は、監視するサービスの名前。応答に無ければ（null）今の指定のまま、空の配列なら監視をやめる。
 	WatchServices []string `json:"watch_services"`
-	// AccessLogs は、5xxの割合を数えるアクセスログ。応答に無ければ今の指定のまま、空の配列なら数えるのをやめる。
+	// AccessLogs は、5xxの割合を数えるアクセスログ（古い形。Logs があれば使わない）。応答に無ければ今の指定のまま、空の配列なら数えるのをやめる。
 	AccessLogs []AccessLog `json:"access_logs"`
+	// Logs は、件数を数えるログ（アクセスログ・エラーログ）。応答に無ければ AccessLogs を使い、空の配列なら数えるのをやめる。
+	Logs []Log `json:"logs"`
 	// AppDirectories は、ライブラリの版を読むアプリケーションのディレクトリ。応答に無ければ今の指定のまま、空の配列なら読むのをやめる。
 	AppDirectories []string `json:"app_directories"`
 	// UpdateRequest は、WebProxiedの画面で「今すぐ更新する」と依頼されたときの、依頼ごとの値（済むまで、毎回同じ値）。依頼が無ければ空。
@@ -40,6 +42,14 @@ type Response struct {
 type AccessLog struct {
 	Path   string `json:"path"`
 	Format string `json:"format"`
+}
+
+// Log は、数えるログ（場所・ソフトウェア・種類・形式）。
+type Log struct {
+	Path     string `json:"path"`
+	Software string `json:"software"`
+	Kind     string `json:"kind"`
+	Format   string `json:"format"`
 }
 
 // ErrUnauthorized は、トークンが無効なとき（サーバーの登録が削除された・トークンを作り直した）。

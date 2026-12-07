@@ -313,12 +313,19 @@ func short(s string) string {
 	return s
 }
 
-// applyWatch は、アプリが指定した、監視するサービスとアクセスログを反映する（応答に無ければ、今の指定のまま）。
+// applyWatch は、アプリが指定した、監視するサービスとログを反映する（応答に無ければ、今の指定のまま）。
 func applyWatch(mc *metrics.Collector, res *client.Response) {
 	if res.WatchServices != nil {
 		mc.SetWatchServices(res.WatchServices)
 	}
-	if res.AccessLogs != nil {
+	if res.Logs != nil {
+		// logs を知るアプリは、こちらを使う（件数は metrics.logs で、ログごとに送る）
+		specs := make([]metrics.LogSpec, 0, len(res.Logs))
+		for _, l := range res.Logs {
+			specs = append(specs, metrics.LogSpec{Path: l.Path, Software: l.Software, Kind: l.Kind, Format: l.Format})
+		}
+		mc.SetLogs(specs)
+	} else if res.AccessLogs != nil {
 		specs := make([]metrics.AccessLogSpec, 0, len(res.AccessLogs))
 		for _, l := range res.AccessLogs {
 			specs = append(specs, metrics.AccessLogSpec{Path: l.Path, Format: l.Format})
