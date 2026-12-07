@@ -223,6 +223,9 @@ func (s *state) run(ctx context.Context) {
 	if !s.stopped() && ctx.Err() == nil {
 		s.scanLogs()
 	}
+	if !s.stopped() && ctx.Err() == nil {
+		s.moreLogs()
+	}
 
 	for _, r := range roots {
 		if s.stopped() || ctx.Err() != nil {

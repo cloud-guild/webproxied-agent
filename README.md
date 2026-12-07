@@ -18,7 +18,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh
 
 - 実行ファイルは GitHub Releases から取得し、当社の署名を検証してから入れます。
 - 入れ直し（版の更新・トークンの作り直し）も、同じコマンドです。トークンを聞かれたら、何も入れずにEnterで、今のトークンを使い続けます。
-- アクセスログ・SSHの設定を読めるよう、専用のユーザーに読み取りだけの権限（ACL）を足します（下の「読めないとき」）。`setfacl` が無ければ、`acl` のパッケージを入れます（dnf・yum・apt-get・apk。入れられなくても導入は続け、何も足さずに案内します）。
+- ログ・SSHの設定を読めるよう、専用のユーザーに読み取りだけの権限（ACL）を足します（下の「読めないとき」）。`setfacl` が無ければ、`acl` のパッケージを入れます（dnf・yum・apt-get・apk。入れられなくても導入は続け、何も足さずに案内します）。
 - オプション：
   - `--token-file <ファイル>`：端末の無い環境（cloud-init・SSM Run Command・Ansibleなど）で、トークンをファイルで渡します。
   - `--api-url <URL>`：送り先を変えます（開発環境用）。`http://` は、localhost・プライベートIP・`.test` などの開発環境の送り先だけで使えます。トークンが暗号化されずに送られるため、注意してください。
@@ -29,28 +29,44 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh
 curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 ```
 
-サービス・ファイル・ユーザーと、導入で足したアクセスログ・SSHの設定の読み取りの権限を消します（`acl` のパッケージは残します）。
+サービス・ファイル・ユーザーと、導入で足したログ・SSHの設定の読み取りの権限（付け直しのタイマー・systemd-journal のグループを含む）を消します（`acl` のパッケージは残します）。
 
 ## 集める情報
 
 | いつ | 何を |
 |---|---|
 | 1分ごと | CPU・ロードアベレージ・メモリ・スワップ・ディスク・プロセスの数・時刻の同期・OOMの回数・稼働時間・IPアドレス |
-| WebProxiedの画面で指定したとき | サービスの状態、ログの件数（アクセスログ：件数・4xx・5xx、エラーログ：重大度ごとの件数と、上流のタイムアウト・接続の失敗・Too many open files の件数） |
+| WebProxiedの画面で指定したとき | サービスの状態、ログの件数（下の表） |
 | 起動の後と、WebProxiedが求めたとき | パッケージの一覧・ミドルウェアの版・サービスの一覧・SSHの設定・再起動を待っている更新、画面で指定したディレクトリのアプリケーションのライブラリ（Composer・npm・WordPress）、アプリケーションのディレクトリの候補（パス・種類・ドメイン名・読めるか）、ログの候補（場所・種類・形式・ドメイン名・読めるか） |
 
 - 実行するコマンドは決まったもの（`dpkg`・`rpm`・`systemctl` など）だけで、時間と出力の量に上限があります。
 - ファイルの中身そのもの（`.env`・`wp-config.php` など）は送りません。ライブラリは、ロックファイルなどから名前と版だけを読みます。
 - WordPress では、本体の版（`wp-includes/version.php`）、プラグイン（`wp-content/plugins` の主ファイルの見出し）、mu-plugins（`wp-content/mu-plugins` の直下の `.php`）、テーマ（`style.css`）の名前と版を読みます。あわせて、3つのディレクトリそれぞれについて、読めたか・無いか・読めないものがあったかと、読めた数を送ります。主ファイルの無いプラグインのディレクトリ（消し残しなど）は、その数だけを送ります。
 - アプリケーションのディレクトリの候補は、Web サーバーの設定ファイル（nginx の `/etc/nginx/nginx.conf`、Apache の `/etc/apache2/apache2.conf`・`/etc/httpd/conf/httpd.conf` と、そこから include するもの）の公開ディレクトリ・ドメイン名と、よくある場所（`/var/www`・`/srv`・`/usr/share/nginx/html`・`/home/*/public_html`・`/home/*/www`）のディレクトリの名前だけを読んで探します。目印（WordPress の本体の `wp-includes`・`composer.lock`・`package-lock.json` など）があるかと、読めるかだけを確かめ、設定ファイル・ファイルの中身は送りません。root で実行するコマンド（`nginx -T` など）は使わず、読めない設定は飛ばします。探す時間は10秒まで、候補は50件までです。画面で「加える」を押すと、そのディレクトリのライブラリを読みます。
-- ログは、行を数えるだけで、ログの本文は送りません。読むのは `/var/log` の下のログだけです。ログの候補は、Web サーバーの設定ファイル（nginx の `access_log`・`error_log`・`log_format`、Apache の `CustomLog`・`ErrorLog`・`LogFormat`）と、よくある場所（`/var/log/nginx`・`/var/log/apache2`・`/var/log/httpd`）から探します。形式は、状態のコードの位置が combined・common と同じものだけを示します。
+- ログは、行を数えるだけで、ログの本文・IPアドレスは送りません。読むのは `/var/log` の下のログと、journald（rsyslog の無い OS のシステムのログ）だけです。数えるもの：
+
+  | ログ | 数えるもの |
+  |---|---|
+  | nginx・Apache のアクセスログ | 件数・4xx・5xx |
+  | nginx・Apache のエラーログ | 重大度（emerg〜warn）ごとの件数、上流のタイムアウト・接続の失敗、Too many open files |
+  | PHP のエラーログ | Fatal error・Parse error・Warning |
+  | php-fpm のエラーログ・slowlog | pm.max_children に達した回数・ERROR・WARNING、遅いリクエストの件数 |
+  | MariaDB（MySQL）のエラーログ・スロークエリログ | ERROR・Too many connections・InnoDB の破損・クラッシュからの回復、スロークエリの件数 |
+  | システムのログ（syslog・messages・journald） | ディスクの I/O エラー・ファイルシステムのエラー・OOM・segfault・systemd のユニットの失敗 |
+  | 認証のログ（auth.log・secure・journald） | SSH のログインの失敗の件数と、同じIPアドレスからの失敗の最大の件数、sudo の失敗 |
+
+- ログの候補は、設定ファイル（nginx の `access_log`・`error_log`・`log_format`、Apache の `CustomLog`・`ErrorLog`・`LogFormat`、php.ini・php-fpm の `error_log`・`slowlog`、MariaDB の `log_error`・`slow_query_log_file`）と、よくある場所（`/var/log/nginx`・`apache2`・`httpd`・`php-fpm`・`mariadb`・`mysql`、`/var/log/syslog`・`messages`・`auth.log`・`secure`）から探します。アクセスログの形式は、状態のコードの位置が combined・common と同じものだけを示します。
 - IPアドレスは、インターフェースに付いたものだけです（コンテナ・VPNのものは除きます）。EC2 のパブリックIPのように、サーバーの外で付くアドレスは見えません。
 
 ## 読めないとき
 
 エージェントは専用のユーザーで動くため、そのユーザーが読めないものは「確認できず」になります。
 
-- **ログ**：導入スクリプトが、nginx・Apache のログのディレクトリ（`/var/log/nginx`・`apache2`・`httpd`）に、読み取りだけの権限を足します。`/var/log` の下のほかの場所のログは、読み取りの権限を与えてください（`/var/log` の外のログは読みません）。
+- **ログ**：導入スクリプトが、次のものに読み取りだけの権限を足します。`/var/log` の下のほかの場所のログは、読み取りの権限を与えてください（`/var/log` の外のログは読みません）。
+  - ログのディレクトリ：`/var/log/nginx`・`apache2`・`httpd`・`php-fpm`・`mariadb`・`mysql`
+  - ログのファイル：`/var/log/syslog`・`messages`・`auth.log`・`secure`・`php*-fpm.log`・`mysqld.log`・`mariadb.log`
+  - rsyslog の無い OS（`/var/log/syslog`・`messages` が無い）では、専用のユーザーを `systemd-journal` のグループに加えます（journald のすべての記録を読めます）。
+  - ローテーションで作り直されたログには、root のタイマー（`webproxied-agent-log-acl.timer`。5分ごと）が読み取りを付け直します。付け直すまでの数分は読めませんが、行は読み落としません。
 - **SSHの設定（RHEL系）**：`/etc/ssh/sshd_config` などが root だけ読める権限のため、そのままでは読めません。導入スクリプトが、読めないもの（`sshd_config`・`sshd_config.d` と、その中の `*.conf`）にだけ、読み取りの権限を足します（`sshd_config.d` には、後から足したファイルに引き継ぐ権限も足します）。すでに `webproxied-agent` の ACL を付けているものは変えません。
   - `openssh-server` を更新すると、ファイルの権限が戻り、読めなくなることがあります。WebProxiedの画面でSSHの設定が「確認できず」になったら、導入のコマンドを実行し直してください。
   - ACL を足すと、`ls`・`stat` で表示される権限が `0600` から `0640` のように変わります（実際にグループが読めるようにはなりません）。CIS・OpenSCAP などの「`sshd_config` の権限は 0600」の確認で指摘されて気になる場合は、`--uninstall`（または `sudo setfacl -x u:webproxied-agent <ファイル>`）で外せます。外すと、画面のSSHの設定は「確認できず」になります。
