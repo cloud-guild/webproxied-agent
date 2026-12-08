@@ -51,9 +51,9 @@ func testCollector(t *testing.T, outputs map[string]string) (*Collector, func(pa
 }
 
 func TestCollect(t *testing.T) {
-	c, write := testCollector(t, map[string]string{
-		"chronyc -n tracking": "Reference ID    : A9FEA97B (169.254.169.123)\nSystem time     : 0.000250000 seconds slow of NTP time\nLeap status     : Normal\n",
-	})
+	c, write := testCollector(t, nil)
+	// chronyd: 0.25ミリ秒遅れている（直す量が正）
+	c.ChronyAddrs = []string{fakeChronyd(t, 0xA9FEA97B, 0, 0.00025)}
 	write("proc/stat", "cpu  100 0 100 700 50 0 0 50 0 0\ncpu0 1 2 3\n")
 	write("proc/loadavg", "0.52 0.58 0.59 2/523 12345\n")
 	write("proc/sys/kernel/pid_max", "4194304\n")
@@ -217,19 +217,6 @@ func TestTimeSyncFallback(t *testing.T) {
 	c, _ = testCollector(t, map[string]string{"timedatectl status": "      Local time: Thu\n    NTP synchronized: yes\n"})
 	if ts := c.timeSync(context.Background()); ts == nil || !ts.Synced {
 		t.Fatalf("unexpected: %+v", ts)
-	}
-}
-
-func TestParseChronyTracking(t *testing.T) {
-	ts := ParseChronyTracking([]byte("System time     : 0.001500000 seconds fast of NTP time\nLeap status     : Not synchronised\n"))
-	if ts == nil || ts.Synced || *ts.OffsetMS != 1.5 {
-		t.Fatalf("unexpected: %+v", ts)
-	}
-	if ts := ParseChronyTracking([]byte("Reference ID    : 00000000 ()\nLeap status     : Normal\n")); ts == nil || ts.Synced {
-		t.Fatalf("同期の元が無いのに、同期していると判断する: %+v", ts)
-	}
-	if ParseChronyTracking([]byte("506 Cannot talk to daemon\n")) != nil {
-		t.Fatal("読めない出力から、状態を作る")
 	}
 }
 
