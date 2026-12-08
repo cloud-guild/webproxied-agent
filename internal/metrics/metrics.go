@@ -79,6 +79,8 @@ type Collector struct {
 	Statfs func(path string) (FSStat, error)
 	// Now は、今の時刻（テストで差し替える）。
 	Now func() time.Time
+	// ChronyAddrs は、chronyd の監視のポート（テストで差し替える。空なら問い合わせない）。
+	ChronyAddrs []string
 
 	prevCPU  *cpuTimes
 	disks    diskState
@@ -89,7 +91,7 @@ type Collector struct {
 
 // New は、実際のサーバーを読むCollectorを作る。
 func New() *Collector {
-	c := &Collector{Root: "/", Run: command.Run, LookPath: command.LookPath, Statfs: statfs, Now: time.Now}
+	c := &Collector{Root: "/", Run: command.Run, LookPath: command.LookPath, Statfs: statfs, Now: time.Now, ChronyAddrs: chronyAddrs}
 	// 最初の送信でもCPUの使用率を出せるよう、今の値を控えておく
 	c.prevCPU, _ = c.readCPU()
 
