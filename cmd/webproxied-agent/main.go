@@ -14,6 +14,7 @@ import (
 
 	"github.com/cloud-guild/webproxied-agent/internal/apps"
 	"github.com/cloud-guild/webproxied-agent/internal/client"
+	"github.com/cloud-guild/webproxied-agent/internal/cloud"
 	"github.com/cloud-guild/webproxied-agent/internal/config"
 	"github.com/cloud-guild/webproxied-agent/internal/host"
 	"github.com/cloud-guild/webproxied-agent/internal/inventory"
@@ -153,8 +154,11 @@ func load(path string) (*config.Config, *client.Client, bool) {
 	return cfg, client.New(cfg.APIURL, cfg.Token, "webproxied-agent/"+version), true
 }
 
-func newReport(ctx context.Context, mc *metrics.Collector) Report {
-	return Report{AgentVersion: version, SentAt: time.Now().UTC(), Host: host.Collect(), Metrics: mc.Collect(ctx)}
+// newReport は、送るデータを作る。EC2 のインスタンスの情報は、毎回は読まず、cw が覚えている値を使う（読めていなければ送らない）。
+func newReport(ctx context.Context, mc *metrics.Collector, cw *cloud.Watcher) Report {
+	h := host.Collect()
+	h.Cloud = cw.Current()
+	return Report{AgentVersion: version, SentAt: time.Now().UTC(), Host: h, Metrics: mc.Collect(ctx)}
 }
 
 // once は、1回だけ送る（導入の直後の確認）。
@@ -166,9 +170,12 @@ func once(path string) int {
 
 	ctx := context.Background()
 	mc := metrics.New()
+	// EC2 のインスタンスの情報を読む（EC2 でなければ、すぐに・長くても数秒で失敗し、送らない）
+	cw := cloud.NewWatcher()
+	_ = cw.Refresh(ctx)
 	// CPUの使用率を出せるよう、少し間を空けてから集める
 	time.Sleep(time.Second)
-	res, err := c.Report(ctx, newReport(ctx, mc))
+	res, err := c.Report(ctx, newReport(ctx, mc, cw))
 	if err != nil {
 		log.Printf("送れませんでした: %v", err)
 		return 1
@@ -211,6 +218,9 @@ func run(path string) int {
 	ic := inventory.New()
 	ac := apps.New()
 	schedule := newInventorySchedule()
+	// EC2 のインスタンスの情報は、別の goroutine で、起動の直後と6時間ごとに読む（最初の送信は待たない。読めるまでは送らない）
+	cw := cloud.NewWatcher()
+	go cw.Run(ctx)
 	// 最初の応答を受けるまでは、サーバーの情報を送らない（読むアプリケーションのディレクトリは、応答で分かるため）
 	responded := false
 
@@ -222,7 +232,7 @@ func run(path string) int {
 		case <-timer.C:
 		}
 
-		rep := newReport(ctx, mc)
+		rep := newReport(ctx, mc, cw)
 		if responded && schedule.attach(time.Now()) {
 			inv := ic.Collect(ctx)
 			if list := ac.Collect(ctx); list != nil {

@@ -74,6 +74,10 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 
 - ログの候補は、設定ファイル（nginx の `access_log`・`error_log`・`log_format`、Apache の `CustomLog`・`ErrorLog`・`LogFormat`、php.ini・php-fpm の `error_log`・`slowlog`、MariaDB の `log_error`・`slow_query_log_file`）と、よくある場所（`/var/log/nginx`・`apache2`・`httpd`・`php-fpm`・`mariadb`・`mysql`、`/var/log/syslog`・`messages`・`auth.log`・`secure`）から探します。アクセスログの形式は、状態のコードの位置が combined・common と同じものだけを示します。
 - IPアドレスは、インターフェースに付いたものだけです（コンテナ・VPNのものは除きます）。EC2 のパブリックIPのように、サーバーの外で付くアドレスは見えません。
+- EC2 では、インスタンスID・リージョン・AWS のアカウントIDを送ります（WebProxied で、サーバーをクラウド監視のインスタンスに自動で紐づけるため）。
+  - インスタンスメタデータサービスの IMDSv2（トークンを使う形）で、インスタンスの識別の文書（`/latest/dynamic/instance-identity/document`）だけを読みます。ユーザーデータ・IAM の認証情報・タグなどは読みません。トークンを使わない IMDSv1 では読みません。
+  - 読むのは、起動の後と6時間ごとです（毎回の送信では読みません）。読めなかったとき（EC2 でない・メタデータサービスを無効にしているなど）は、送らず、間隔を延ばしながら（最長6時間ごと）試します。一度読めたら、後で一時的に読めなくても、最後に読めた値を送ります。
+  - プロキシ（`HTTP_PROXY` など）は使わず、`169.254.169.254` へ直接、短い時間（全体で2秒まで）だけ問い合わせます。
 
 ## 読めないとき
 
