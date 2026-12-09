@@ -115,11 +115,17 @@ func TestReadEC2DropsInvalidValues(t *testing.T) {
 		}
 	}
 
-	// GovCloud・中国などのリージョン、短い（古い）インスタンスID
-	m, server := newIMDS(t)
-	m.doc = `{"instanceId":"i-0123abcd","region":"us-gov-west-1","accountId":"000000000000"}`
-	if _, err := ReadEC2(context.Background(), HTTPClient(), server.URL); err != nil {
-		t.Fatal(err)
+	// GovCloud・中国・欧州ソブリンクラウドなどのリージョン、短い（古い）インスタンスID
+	for _, doc := range []string{
+		`{"instanceId":"i-0123abcd","region":"us-gov-west-1","accountId":"000000000000"}`,
+		`{"instanceId":"i-0123456789abcdef0","region":"cn-northwest-1","accountId":"123456789012"}`,
+		`{"instanceId":"i-0123456789abcdef0","region":"eusc-de-east-1","accountId":"123456789012"}`,
+	} {
+		m, server := newIMDS(t)
+		m.doc = doc
+		if _, err := ReadEC2(context.Background(), HTTPClient(), server.URL); err != nil {
+			t.Fatalf("%s: %v", doc, err)
+		}
 	}
 }
 

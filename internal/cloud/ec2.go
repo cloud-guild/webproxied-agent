@@ -38,8 +38,9 @@ const firstRetry = 5 * time.Minute
 
 var (
 	instanceIDPattern = regexp.MustCompile(`^i-[0-9a-f]{8,17}$`)
-	regionPattern     = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d+$`)
-	accountIDPattern  = regexp.MustCompile(`^\d{12}$`)
+	// regionPattern は、リージョンの形（ap-northeast-1・us-gov-west-1・cn-north-1・欧州ソブリンクラウドの eusc-de-east-1 など）。
+	regionPattern    = regexp.MustCompile(`^[a-z]{2,4}(-[a-z]+)+-\d+$`)
+	accountIDPattern = regexp.MustCompile(`^\d{12}$`)
 )
 
 // Identity は、クラウドのインスタンスの識別の情報。送る host.cloud の形。
