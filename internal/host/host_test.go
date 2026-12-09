@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cloud-guild/webproxied-agent/internal/cloud"
 )
 
 func TestParseOSRelease(t *testing.T) {
@@ -143,5 +145,18 @@ func TestRoutePrefix(t *testing.T) {
 	}
 	if got := routePrefix(routes, "eth1", netip.MustParseAddr("198.51.100.7")); got != 25 {
 		t.Errorf("eth1: %d", got)
+	}
+}
+
+func TestInfoCloudJSON(t *testing.T) {
+	// 読めていなければ、キーごと送らない
+	data, _ := json.Marshal(Info{Hostname: "web01"})
+	if strings.Contains(string(data), `"cloud"`) {
+		t.Fatalf("読めていないのに cloud を送る: %s", data)
+	}
+
+	data, _ = json.Marshal(Info{Hostname: "web01", Cloud: &cloud.Identity{Provider: "aws", InstanceID: "i-0123456789abcdef0", Region: "ap-northeast-1", AccountID: "123456789012"}})
+	if !strings.Contains(string(data), `"cloud":{"provider":"aws","instance_id":"i-0123456789abcdef0","region":"ap-northeast-1","account_id":"123456789012"}`) {
+		t.Fatalf("unexpected: %s", data)
 	}
 }

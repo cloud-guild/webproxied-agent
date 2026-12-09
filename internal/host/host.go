@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/cloud-guild/webproxied-agent/internal/cloud"
 )
 
 // Info は、サーバーの基本の情報。
@@ -21,6 +23,8 @@ type Info struct {
 	UptimeSeconds int64  `json:"uptime_seconds"`
 	// IPAddresses は、インターフェースのIPアドレス（集められなければ、送らない）。
 	IPAddresses []IPAddress `json:"ip_addresses,omitempty"`
+	// Cloud は、EC2 のインスタンスの識別の情報（EC2 の IMDSv2 で読めたときだけ送る。Collect では集めず、呼び出し側が入れる）。
+	Cloud *cloud.Identity `json:"cloud,omitempty"`
 }
 
 // Root は、/proc・/etcを読む場所（テストで差し替える）。
