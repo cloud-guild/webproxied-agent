@@ -45,6 +45,46 @@ func TestParseRPM(t *testing.T) {
 	}
 }
 
+// サブパッケージ（perl-AutoLoader・perl-Errno）のソースの版は、自分の版ではなく、ソース RPM の版にする。
+// エポックは、版-リリースがソースと同じパッケージ（perl-interpreter・perl-libs）から取る
+func TestParseRPMSourceVersion(t *testing.T) {
+	out := "perl-AutoLoader\t0:5.74-515.el10_2\tnoarch\tperl-5.40.2-515.el10_2.src.rpm\n" +
+		"perl-Errno\t0:1.38-515.el10_2\tx86_64\tperl-5.40.2-515.el10_2.src.rpm\n" +
+		"perl-interpreter\t4:5.40.2-515.el10_2\tx86_64\tperl-5.40.2-515.el10_2.src.rpm\n" +
+		"perl-libs\t4:5.40.2-515.el10_2\tx86_64\tperl-5.40.2-515.el10_2.src.rpm\n" +
+		// 版-リリースがソースと同じパッケージが無ければ、エポックは付けない
+		"python3-foo\t2:1.0-1.el10\tnoarch\tfoo-2.0-1.el10.src.rpm\n" +
+		// 同じ版でもエポックが0なら付けない
+		"glibc-common\t0:2.39-58.el10\tx86_64\tglibc-2.39-58.el10.src.rpm\n" +
+		"glibc\t0:2.39-58.el10\tx86_64\tglibc-2.39-58.el10.src.rpm\n" +
+		// SOURCERPM の形が違えば、パッケージの版のまま
+		"odd\t3:1-1\tnoarch\tbroken.rpm\n"
+	want := []Package{
+		{"perl-AutoLoader", "5.74-515.el10_2", "noarch", "perl", "4:5.40.2-515.el10_2"},
+		{"perl-Errno", "1.38-515.el10_2", "x86_64", "perl", "4:5.40.2-515.el10_2"},
+		{"perl-interpreter", "4:5.40.2-515.el10_2", "x86_64", "perl", "4:5.40.2-515.el10_2"},
+		{"perl-libs", "4:5.40.2-515.el10_2", "x86_64", "perl", "4:5.40.2-515.el10_2"},
+		{"python3-foo", "2:1.0-1.el10", "noarch", "foo", "2.0-1.el10"},
+		{"glibc-common", "2.39-58.el10", "x86_64", "glibc", "2.39-58.el10"},
+		{"glibc", "2.39-58.el10", "x86_64", "glibc", "2.39-58.el10"},
+		{"odd", "3:1-1", "noarch", "odd", "3:1-1"},
+	}
+	if got := ParseRPM([]byte(out)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestEpochGreater(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"1", "", true}, {"10", "9", true}, {"9", "10", false}, {"4", "4", false}} {
+		if got := epochGreater(c.a, c.b); got != c.want {
+			t.Errorf("epochGreater(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}
+
 func TestParseAPK(t *testing.T) {
 	db := "C:Q1abc\nP:musl\nV:1.2.5-r0\nA:x86_64\nS:1\no:musl\n\nP:ssl_client\nV:1.36.1-r29\nA:x86_64\no:busybox\n\nP:noorigin\nV:1-r0\nA:x86_64\n"
 	want := []Package{

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -190,13 +191,24 @@ func ParseDpkg(out []byte) []Package {
 	return list
 }
 
-// sourceRPM は、SOURCERPM（例: openssl-3.0.7-27.el9.src.rpm）から、ソースのパッケージの名前を取り出す。
-var sourceRPM = regexp.MustCompile(`^(.+)-[^-]+-[^-]+\.src\.rpm$`)
+// sourceRPM は、SOURCERPM（例: openssl-3.0.7-27.el9.src.rpm）から、ソースのパッケージの名前と版-リリースを取り出す。
+var sourceRPM = regexp.MustCompile(`^(.+)-([^-]+-[^-]+)\.src\.rpm$`)
 
 // ParseRPM は、rpm -qa の出力（名前・エポック:版-リリース・アーキテクチャ・SOURCERPMのタブ区切り）を読む。
-// エポックが0なら付けない（OSV.devの版の表記に合わせる）。ソースの版は、パッケージの版と同じ。
+// エポックが0なら付けない（OSV.devの版の表記に合わせる）。
+//
+// ソースの版は、SOURCERPM の版-リリースにする（perl-Errno 1.38-515.el10_2 のソースは perl 5.40.2-515.el10_2）。
+// SOURCERPM にエポックは無いため、同じ SOURCERPM のパッケージのうち、版-リリースがソースと同じもの
+// （perl-interpreter 4:5.40.2-515.el10_2 など）のエポックを付ける。そのようなパッケージが無ければ、エポックは付けない。
+// SOURCERPM が読めなければ、ソースの版はパッケージの版と同じにする。
 func ParseRPM(out []byte) []Package {
-	var list []Package
+	type entry struct {
+		pkg      Package
+		srpm, vr string // SOURCERPM と、その版-リリース（読めなければ空）
+	}
+	var entries []entry
+	// epochs は、SOURCERPM ごとの、版-リリースがソースと同じパッケージのエポック
+	epochs := map[string]string{}
 	for _, line := range lines(out) {
 		fields := strings.Split(line, "\t")
 		// gpg-pubkey は、署名の鍵（パッケージではない）
@@ -205,14 +217,43 @@ func ParseRPM(out []byte) []Package {
 		}
 
 		version := strings.TrimPrefix(fields[1], "0:")
-		source := fields[0]
+		e := entry{pkg: Package{Name: fields[0], Version: version, Arch: fields[2], SourceName: fields[0], SourceVersion: version}}
 		if m := sourceRPM.FindStringSubmatch(fields[3]); m != nil {
-			source = m[1]
+			e.pkg.SourceName, e.srpm, e.vr = m[1], fields[3], m[2]
+			epoch, vr, ok := strings.Cut(fields[1], ":")
+			// 同じ SOURCERPM でエポックが違うことは、ふつうは無い。あっても結果が決まるよう、大きい方にする
+			if ok && vr == e.vr && epoch != "0" && epochGreater(epoch, epochs[e.srpm]) {
+				epochs[e.srpm] = epoch
+			}
 		}
-		list = append(list, Package{Name: fields[0], Version: version, Arch: fields[2], SourceName: source, SourceVersion: version})
+		entries = append(entries, e)
+	}
+
+	list := make([]Package, 0, len(entries))
+	for _, e := range entries {
+		if e.srpm != "" {
+			e.pkg.SourceVersion = e.vr
+			if epoch := epochs[e.srpm]; epoch != "" {
+				e.pkg.SourceVersion = epoch + ":" + e.vr
+			}
+		}
+		list = append(list, e.pkg)
 	}
 
 	return list
+}
+
+// epochGreater は、エポック a が b より大きいかを返す（b が空なら真）。数でなければ文字列で比べる。
+func epochGreater(a, b string) bool {
+	if b == "" {
+		return true
+	}
+	x, errA := strconv.ParseUint(a, 10, 64)
+	y, errB := strconv.ParseUint(b, 10, 64)
+	if errA != nil || errB != nil {
+		return a > b
+	}
+	return x > y
 }
 
 // ParseAPK は、/lib/apk/db/installed（P:名前・V:版・A:アーキテクチャ・o:元のパッケージの行、空行で区切る）を読む。
