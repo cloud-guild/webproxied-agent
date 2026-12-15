@@ -36,6 +36,42 @@ type Response struct {
 	AppDirectories []string `json:"app_directories"`
 	// UpdateRequest は、WebProxiedの画面で「今すぐ更新する」と依頼されたときの、依頼ごとの値（済むまで、毎回同じ値）。依頼が無ければ空。
 	UpdateRequest string `json:"update_request"`
+	// LogExclude は、アクセスログの集計から除く行の条件（{"user_agents": [...], "ips": [...]}）。
+	// 形の違う値で応答のすべてを読めなくならないよう、ExcludeRules で、値ごとに読む。応答に無ければ（null も）今の条件のまま。
+	LogExclude json.RawMessage `json:"log_exclude"`
+}
+
+// ExcludeRules は、log_exclude を読む。応答に無ければ ok は偽。形の違う値（オブジェクト・配列・文字列でない）は捨てる。
+func (r *Response) ExcludeRules() (userAgents, ips []string, ok bool) {
+	if len(r.LogExclude) == 0 || string(r.LogExclude) == "null" {
+		return nil, nil, false
+	}
+
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(r.LogExclude, &fields) != nil {
+		// オブジェクトでなければ、何も除かない
+		return []string{}, []string{}, true
+	}
+
+	return stringsOf(fields["user_agents"]), stringsOf(fields["ips"]), true
+}
+
+// stringsOf は、配列の中の文字列だけを返す（配列でなければ空）。
+func stringsOf(raw json.RawMessage) []string {
+	var items []json.RawMessage
+	out := []string{}
+	if json.Unmarshal(raw, &items) != nil {
+		return out
+	}
+	for _, item := range items {
+		// null も string に読めてしまうため、文字列の要素だけを読む
+		var s string
+		if len(item) > 0 && item[0] == '"' && json.Unmarshal(item, &s) == nil {
+			out = append(out, s)
+		}
+	}
+
+	return out
 }
 
 // AccessLog は、数えるアクセスログ（場所と形式）。

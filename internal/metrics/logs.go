@@ -118,6 +118,10 @@ func (l *logFile) countLine(line []byte) {
 	}
 	switch {
 	case l.kind == LogKindAccess:
+		// WebProxied 自身のアクセスは、件数にも、多いリクエストにも数えない
+		if l.exclude.match(line) {
+			return
+		}
 		status, ok := ParseStatus(line)
 		if !ok {
 			return

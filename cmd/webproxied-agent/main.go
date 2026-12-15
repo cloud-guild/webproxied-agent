@@ -342,6 +342,9 @@ func applyWatch(mc *metrics.Collector, res *client.Response) {
 		}
 		mc.SetAccessLogs(specs)
 	}
+	if userAgents, ips, ok := res.ExcludeRules(); ok {
+		mc.SetLogExclude(userAgents, ips)
+	}
 }
 
 // manualUpdate は、今すぐ新しい版を確かめて更新する。

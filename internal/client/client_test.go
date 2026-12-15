@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 )
 
@@ -90,5 +91,33 @@ func TestResponseLogs(t *testing.T) {
 	want := []Log{{Path: "/var/log/nginx/error.log", Software: "nginx", Kind: "error"}, {Path: "/var/log/nginx/access.log", Software: "nginx", Kind: "access", Format: "combined"}}
 	if len(set.Logs) != 2 || set.Logs[0] != want[0] || set.Logs[1] != want[1] {
 		t.Errorf("set: %+v", set.Logs)
+	}
+}
+
+// log_exclude は、値ごとに読む（形の違う値で、応答のすべてを読めなくならない）
+func TestExcludeRules(t *testing.T) {
+	cases := []struct {
+		body     string
+		uas, ips []string
+		ok       bool
+	}{
+		{`{}`, nil, nil, false},
+		{`{"log_exclude": null}`, nil, nil, false},
+		{`{"log_exclude": {"user_agents": ["WebProxied"], "ips": ["52.1.2.3", "2001:db8::/32"]}}`, []string{"WebProxied"}, []string{"52.1.2.3", "2001:db8::/32"}, true},
+		{`{"log_exclude": {"user_agents": [], "ips": []}}`, []string{}, []string{}, true},
+		// 文字列でない要素は捨てる。配列でなければ空
+		{`{"log_exclude": {"user_agents": ["a", 1, null, {"x": 1}], "ips": "52.1.2.3"}}`, []string{"a"}, []string{}, true},
+		{`{"log_exclude": {"user_agents": ["a"]}}`, []string{"a"}, []string{}, true},
+		{`{"log_exclude": "x"}`, []string{}, []string{}, true},
+	}
+	for _, c := range cases {
+		var res Response
+		if err := json.Unmarshal([]byte(c.body), &res); err != nil {
+			t.Fatalf("%s: %v", c.body, err)
+		}
+		uas, ips, ok := res.ExcludeRules()
+		if ok != c.ok || !reflect.DeepEqual(uas, c.uas) || !reflect.DeepEqual(ips, c.ips) {
+			t.Errorf("%s: got %q %q %v", c.body, uas, ips, ok)
+		}
 	}
 }
