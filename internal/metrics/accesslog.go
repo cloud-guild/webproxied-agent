@@ -158,12 +158,15 @@ type accessLogs struct {
 	total, s5xx uint64
 	// lastCollect は、集計した時刻（送信に成功したら、次の期間の始まりにする）
 	lastCollect time.Time
+	// exclude は、アクセスログの集計から除く行の条件（Collector の条件を、読む前に移す）
+	exclude *logExclude
 }
 
 // read は、すべてのログの、前回から後に追記された行を数える。
 func (a *accessLogs) read(now time.Time) {
 	for _, f := range a.files {
 		before := f.counts
+		f.exclude = a.exclude
 		f.templated = 0
 		if f.path == JournalPath {
 			f.err = a.journal.read(f)
@@ -264,6 +267,8 @@ type logFile struct {
 	perIP map[string]uint64
 	// patterns・requests は、窓の中の、型ごと（アクセスログ以外）・リクエストごと（アクセスログ）の件数
 	patterns, requests counter
+	// exclude は、集計から除く行の条件（アクセスログだけ）
+	exclude *logExclude
 	// templated は、今回の集計で型にした行の数
 	templated int
 	// cursor・since は、journald の、前回に読んだ最後の記録と、カーソルが無いときに読み始める時刻（path が journald のとき）

@@ -1,0 +1,176 @@
+package metrics
+
+import (
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const webproxiedUA = "WebProxied-SiteVerification/1.0 (+https://webproxied.com/about/access)"
+
+func accessLine(ip, path string, status int, ua string) string {
+	return ip + ` - - [15/Dec/2026:10:00:00 +0900] "GET ` + path + ` HTTP/1.1" ` + strconv.Itoa(status) + ` 10 "-" "` + ua + `"` + "\n"
+}
+
+func TestUserAgent(t *testing.T) {
+	cases := []struct {
+		line, want string
+		ok         bool
+	}{
+		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "curl/8.0"`, "curl/8.0", true},
+		// 引用符の中のエスケープ（apache の \"）と、User-Agent の後のフィールド（nginx の $http_x_forwarded_for など）
+		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET /\"a HTTP/1.1" 200 - "https://x/\"y" "Mozilla \"q\"" "5.6.7.8"`, `Mozilla \"q\"`, true},
+		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" ""`, "", true},
+		// common（User-Agent を記録しない）
+		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10`, "", false},
+		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-"`, "", false},
+		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "unterminated`, "", false},
+		{`garbage`, "", false},
+	}
+	for _, c := range cases {
+		got, ok := userAgent([]byte(c.line))
+		if ok != c.ok || string(got) != c.want {
+			t.Errorf("%s:\n got %q %v\nwant %q %v", c.line, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestSetLogExclude(t *testing.T) {
+	c := &Collector{}
+	// 空・長すぎる User-Agent、IPでない値・ゾーン付きのアドレスは捨てる
+	c.SetLogExclude(
+		[]string{"", "  ", strings.Repeat("あ", 256), "WebProxied", strings.Repeat("あ", 255)},
+		[]string{"52.1.2.3", "203.0.113.9/24", "2001:db8::/32", "::ffff:198.51.100.0/120", "fe80::1%eth0", "x", "1.2.3.4/33", ""},
+	)
+	if got := len(c.exclude.userAgents); got != 2 || c.exclude.userAgents[0] != "webproxied" {
+		t.Fatalf("user_agents: %q", c.exclude.userAgents)
+	}
+	var prefixes []string
+	for _, p := range c.exclude.prefixes {
+		prefixes = append(prefixes, p.String())
+	}
+	if got := strings.Join(prefixes, " "); got != "52.1.2.3/32 203.0.113.0/24 2001:db8::/32 198.51.100.0/24" {
+		t.Fatalf("ips: %s", got)
+	}
+
+	// 上限を超えた分は使わない
+	many := make([]string, 60)
+	for i := range many {
+		many[i] = "10.0.0." + strconv.Itoa(i)
+	}
+	c.SetLogExclude(many, many)
+	if len(c.exclude.userAgents) != MaxExcludeUserAgents || len(c.exclude.prefixes) != MaxExcludeIPs {
+		t.Fatalf("上限: %d %d", len(c.exclude.userAgents), len(c.exclude.prefixes))
+	}
+
+	// どちらかが空なら、何も除かない
+	for _, args := range [][2][]string{{{"WebProxied"}, {}}, {{}, {"52.1.2.3"}}, {{""}, {"x"}}} {
+		c.SetLogExclude(args[0], args[1])
+		if c.exclude != nil {
+			t.Fatalf("除かない: %+v", args)
+		}
+	}
+}
+
+func TestLogExcludeMatch(t *testing.T) {
+	c := &Collector{}
+	c.SetLogExclude([]string{"webproxied-siteverification"}, []string{"52.1.2.3", "203.0.113.0/24", "2001:db8::/32"})
+	cases := []struct {
+		line string
+		want bool
+	}{
+		{accessLine("52.1.2.3", "/", 200, webproxiedUA), true},
+		{accessLine("203.0.113.200", "/", 200, webproxiedUA), true},
+		{accessLine("2001:db8::5", "/", 200, webproxiedUA), true},
+		// IPv4 を IPv6 の形で記録したアドレス
+		{accessLine("::ffff:52.1.2.3", "/", 200, webproxiedUA), true},
+		// IPだけ・User-Agent だけでは除かない
+		{accessLine("52.1.2.3", "/", 200, "curl/8.0"), false},
+		{accessLine("198.51.100.1", "/", 200, webproxiedUA), false},
+		// common（User-Agent を記録しない）では除かない
+		{`52.1.2.3 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10`, false},
+		// 先頭がIPでない（ホスト名を記録する設定）なら除かない
+		{accessLine("monitor.example", "/", 200, webproxiedUA), false},
+	}
+	for _, x := range cases {
+		if got := c.exclude.match([]byte(x.line)); got != x.want {
+			t.Errorf("%s: got %v", x.line, got)
+		}
+	}
+
+	var none *logExclude
+	if none.match([]byte(accessLine("52.1.2.3", "/", 200, webproxiedUA))) {
+		t.Fatal("条件が無ければ除かない")
+	}
+}
+
+// 除いた行は、件数（total・5xx）にも、多いリクエストにも数えない。アクセスログ以外は今どおり数える
+func TestLogExcludeCounts(t *testing.T) {
+	c, dir, now := setupLogs(t)
+	access := filepath.Join(dir, "access.log")
+	errorLog := filepath.Join(dir, "error.log")
+	appendLog(t, access)
+	appendLog(t, errorLog)
+	c.SetLogs([]LogSpec{
+		{Path: access, Software: "nginx", Kind: "access", Format: "combined"},
+		{Path: errorLog, Software: "nginx", Kind: "error"},
+	})
+	c.SetLogExclude([]string{"WebProxied-SiteVerification"}, []string{"52.1.2.3"})
+	appendLog(t, access,
+		accessLine("52.1.2.3", "/probe", 500, webproxiedUA),
+		accessLine("52.1.2.3", "/probe", 200, webproxiedUA),
+		accessLine("52.1.2.3", "/page", 200, "curl/8.0"),
+		accessLine("192.0.2.7", "/page", 503, webproxiedUA))
+	appendLog(t, errorLog, "2026/12/15 10:00:00 [error] 1#1: *1 x, client: 52.1.2.3, request: \"GET / HTTP/1.1\", host: \"x\", user_agent: \""+webproxiedUA+"\"\n")
+	*now = now.Add(time.Minute)
+
+	m := c.Collect(t.Context())
+	byPath := map[string]Log{}
+	for _, l := range m.Logs {
+		byPath[l.Path] = l
+	}
+	if got := byPath[access].Counts.(AccessCounts); got != (AccessCounts{Total: 2, Status5xx: 1}) {
+		t.Fatalf("件数: %+v", got)
+	}
+	requests := *byPath[access].TopRequests
+	if len(requests) != 2 {
+		t.Fatalf("多いリクエスト: %+v", requests)
+	}
+	for _, r := range requests {
+		if r.Path != "/page" {
+			t.Fatalf("除いた行を数えた: %+v", requests)
+		}
+	}
+	if got := byPath[errorLog].Counts.(ErrorCounts); got.Error != 1 {
+		t.Fatalf("エラーログは今どおり: %+v", got)
+	}
+
+	// 条件を空にしたら、除かない
+	c.SetLogExclude([]string{}, []string{})
+	appendLog(t, access, accessLine("52.1.2.3", "/probe", 200, webproxiedUA))
+	*now = now.Add(time.Minute)
+	c.Commit()
+	m = c.Collect(t.Context())
+	for _, l := range m.Logs {
+		if l.Path == access && l.Counts.(AccessCounts).Total != 1 {
+			t.Fatalf("空の条件: %+v", l.Counts)
+		}
+	}
+}
+
+// 古い access_logs の指定（metrics.access_log）でも除く
+func TestLogExcludeLegacy(t *testing.T) {
+	c, dir, now := setupLogs(t)
+	access := filepath.Join(dir, "access.log")
+	appendLog(t, access)
+	c.SetAccessLogs([]AccessLogSpec{{Path: access, Format: "combined"}})
+	c.SetLogExclude([]string{"webproxied"}, []string{"52.1.2.3"})
+	appendLog(t, access, accessLine("52.1.2.3", "/", 502, webproxiedUA), accessLine("10.0.0.1", "/", 502, "curl"))
+	*now = now.Add(time.Minute)
+
+	if got := c.Collect(t.Context()).AccessLog; got.Total != 1 || got.Status5xx != 1 {
+		t.Fatalf("access_log: %+v", got)
+	}
+}

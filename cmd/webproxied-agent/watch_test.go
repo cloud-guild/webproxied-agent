@@ -39,3 +39,39 @@ func TestApplyWatchLogs(t *testing.T) {
 		t.Fatalf("access_logs を使う: %+v %+v", m.Logs, m.AccessLog)
 	}
 }
+
+// log_exclude があれば条件を変え、無ければ今の条件のまま
+func TestApplyWatchLogExclude(t *testing.T) {
+	dir := t.TempDir()
+	old := metrics.AccessLogDir
+	metrics.AccessLogDir = dir + "/"
+	t.Cleanup(func() { metrics.AccessLogDir = old })
+	path := filepath.Join(dir, "access.log")
+	os.WriteFile(path, nil, 0o644)
+	line := `52.1.2.3 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "WebProxied-SiteVerification/1.0"` + "\n"
+	total := func(mc *metrics.Collector) uint64 {
+		f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		f.WriteString(line)
+		f.Close()
+		m := mc.Collect(t.Context())
+		mc.Commit()
+		return m.Logs[0].Counts.(metrics.AccessCounts).Total
+	}
+
+	mc := metrics.New()
+	applyWatch(mc, &client.Response{
+		Logs:       []client.Log{{Path: path, Software: "nginx", Kind: "access", Format: "combined"}},
+		LogExclude: []byte(`{"user_agents": ["webproxied"], "ips": ["52.1.2.0/24"]}`),
+	})
+	if n := total(mc); n != 0 {
+		t.Fatalf("除く: %d", n)
+	}
+	applyWatch(mc, &client.Response{})
+	if n := total(mc); n != 0 {
+		t.Fatalf("今の条件のまま: %d", n)
+	}
+	applyWatch(mc, &client.Response{LogExclude: []byte(`{"user_agents": [], "ips": []}`)})
+	if n := total(mc); n != 1 {
+		t.Fatalf("空なら除かない: %d", n)
+	}
+}

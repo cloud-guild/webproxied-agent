@@ -87,6 +87,8 @@ type Collector struct {
 	watch    []string
 	logs     *accessLogs
 	hasWatch bool
+	// exclude は、アクセスログの集計から除く行の条件（nil なら除かない）
+	exclude *logExclude
 }
 
 // New は、実際のサーバーを読むCollectorを作る。
@@ -125,6 +127,7 @@ func (c *Collector) Collect(ctx context.Context) *Metrics {
 	}
 	if c.logs != nil {
 		now := c.Now()
+		c.logs.exclude = c.exclude
 		c.logs.read(now)
 		if c.logs.legacy {
 			m.AccessLog = c.logs.accessLog(now)
