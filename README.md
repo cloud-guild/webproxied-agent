@@ -74,7 +74,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 
 - WebProxied 自身の診断・監視のアクセスは、アクセスログの件数にも、多いリクエストにも数えません（結果が歪まないように）。
   - 除く条件（IPアドレス・CIDR と、User-Agent）は、WebProxied から受け取ります。
-  - 行の先頭のクライアントのIPアドレスが条件のどれかに当てはまり、かつ User-Agent が条件のどれかを含む（大文字・小文字は区別しない）行だけを除きます。どちらか一方だけでは除きません。
+  - 行のクライアントのIPアドレス（先頭のフィールド。先頭に応答の時間などを足した形式では、日時の前の `<IP> <ident> <user>` の並び）が条件のどれかに当てはまり、かつ User-Agent が条件のどれかを含む（大文字・小文字は区別しない）行だけを除きます。どちらか一方だけでは除きません。
   - User-Agent を記録しない形式（common）のログでは、除きません。エラーログ・システムのログなどは、今までどおり数えます。
 
 - ログの候補は、設定ファイル（nginx の `access_log`・`error_log`・`log_format`、Apache の `CustomLog`・`ErrorLog`・`LogFormat`、php.ini・php-fpm の `error_log`・`slowlog`、MariaDB の `log_error`・`slow_query_log_file`）と、よくある場所（`/var/log/nginx`・`apache2`・`httpd`・`php-fpm`・`mariadb`・`mysql`、`/var/log/syslog`・`messages`・`auth.log`・`secure`）から探します。アクセスログの形式は、状態のコードの位置が combined・common と同じものだけを示します。

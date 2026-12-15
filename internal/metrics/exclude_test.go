@@ -106,6 +106,47 @@ func TestLogExcludeMatch(t *testing.T) {
 	}
 }
 
+// log_format の先頭に、応答の時間などを足した形（nginx の $request_time $upstream_response_time $upstream_cache_status $remote_addr …）
+func TestClientIP(t *testing.T) {
+	cases := []struct {
+		line, want string
+	}{
+		{`35.79.105.81 - - [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, "35.79.105.81"},
+		{`0.053 0.051 - 35.79.105.81 - - [15/Dec/2026:06:02:04 +0000] "GET /wp-login.php HTTP/1.1" 200 10 "-" "x"`, "35.79.105.81"},
+		// Basic 認証のあるページ（remote_user に名前が入る）
+		{`0.053 0.051 HIT 35.79.105.81 - media-web-proxied [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, "35.79.105.81"},
+		{`0.001 - - 2001:db8::5 - - [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, "2001:db8::5"},
+		// 先頭が IP アドレスなら、それを使う
+		{`192.0.2.1 10.0.0.1 - - [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, "192.0.2.1"},
+		// IP アドレスでなければ読めない
+		{`0.053 0.051 - monitor.example - - [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, ""},
+		{`- - [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, ""},
+		{`[15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, ""},
+		{`0.053 0.051 garbage`, ""},
+	}
+	for _, c := range cases {
+		addr, ok := clientIP([]byte(c.line))
+		got := ""
+		if ok {
+			got = addr.String()
+		}
+		if got != c.want {
+			t.Errorf("%s: got %q want %q", c.line, got, c.want)
+		}
+	}
+
+	// 本番の形の行でも、User-Agent を読み、除く
+	c := &Collector{}
+	c.SetLogExclude([]string{webproxiedUA}, []string{"35.79.105.81"})
+	line := `0.053 0.051 - 35.79.105.81 - media-web-proxied [15/Dec/2026:06:02:04 +0000] "GET /wp-login.php HTTP/1.1" 200 4321 "-" "` + webproxiedUA + `"`
+	if ua, ok := userAgent([]byte(line)); !ok || string(ua) != webproxiedUA {
+		t.Fatalf("User-Agent: %q %v", ua, ok)
+	}
+	if !c.exclude.match([]byte(line)) {
+		t.Fatal("本番の形の行を除かない")
+	}
+}
+
 // 除いた行は、件数（total・5xx）にも、多いリクエストにも数えない。アクセスログ以外は今どおり数える
 func TestLogExcludeCounts(t *testing.T) {
 	c, dir, now := setupLogs(t)

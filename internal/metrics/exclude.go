@@ -108,13 +108,48 @@ func (e *logExclude) match(line []byte) bool {
 	return false
 }
 
-// clientIP は、combined（common）形式の行の先頭のフィールドから、クライアントのIPアドレスを読む。
+// clientIP は、combined（common）形式の行から、クライアントのIPアドレスを読む。
+// 先頭のフィールドが IP アドレスなら、それを使う。そうでなければ（log_format の先頭に、応答の時間などを足した形）、
+// 日時の前の「<IP> <ident> <user> [」の並びから読む。
+//
+//	0.053 0.051 - 35.79.105.81 - user [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "curl/8.0"
 func clientIP(line []byte) (netip.Addr, bool) {
-	end := bytes.IndexByte(line, ' ')
-	if end <= 0 || end > 64 {
+	if end := bytes.IndexByte(line, ' '); end > 0 {
+		if addr, ok := parseClientIP(line[:end]); ok {
+			return addr, true
+		}
+	}
+
+	// 日時の始まり（リクエストの行の前の [ ）
+	i := bytes.Index(line, []byte(`] "`))
+	if i < 0 {
 		return netip.Addr{}, false
 	}
-	addr, err := netip.ParseAddr(string(line[:end]))
+	open := bytes.LastIndexByte(line[:i], '[')
+	if open < 1 || line[open-1] != ' ' {
+		return netip.Addr{}, false
+	}
+
+	// [ の前の、user・ident を飛ばした、その前のフィールド
+	rest := line[:open-1]
+	for range 2 {
+		sp := bytes.LastIndexByte(rest, ' ')
+		if sp <= 0 {
+			return netip.Addr{}, false
+		}
+		rest = rest[:sp]
+	}
+	start := bytes.LastIndexByte(rest, ' ') + 1
+
+	return parseClientIP(rest[start:])
+}
+
+// parseClientIP は、フィールドを IP アドレスとして読む（ゾーンを除き、IPv6 の形の IPv4 は IPv4 にする）。
+func parseClientIP(field []byte) (netip.Addr, bool) {
+	if len(field) == 0 || len(field) > 64 {
+		return netip.Addr{}, false
+	}
+	addr, err := netip.ParseAddr(string(field))
 	if err != nil {
 		return netip.Addr{}, false
 	}
