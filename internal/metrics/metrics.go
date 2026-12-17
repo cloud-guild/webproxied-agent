@@ -87,7 +87,7 @@ type Collector struct {
 	watch    []string
 	logs     *accessLogs
 	hasWatch bool
-	// exclude は、アクセスログの集計から除く行の条件（nil なら除かない）
+	// exclude は、ログの集計から除く行の条件（nil なら除かない）
 	exclude *logExclude
 }
 

@@ -3,6 +3,7 @@ package metrics
 import (
 	"bytes"
 	"net/netip"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -15,16 +16,18 @@ const (
 	maxExcludeUserAgent = 255
 )
 
-// logExclude は、アクセスログの集計から除く行の条件（WebProxied 自身の診断・監視のアクセス）。
-// クライアントのIPが prefixes のどれかに当てはまり、かつ、User-Agent が userAgents のどれかを含む行だけを除く。
+// logExclude は、ログの集計から除く行の条件（WebProxied 自身の診断・監視のアクセス）。
+//   - アクセスログ：クライアントのIPが prefixes のどれかに当てはまり、かつ、User-Agent が userAgents のどれかを含む行。
+//   - nginx・Apache のエラーログ：クライアントのIPが prefixes のどれかに当てはまる行（エラーログに User-Agent は残らない）。
 type logExclude struct {
 	// userAgents は、小文字にした User-Agent の条件（部分一致）。
 	userAgents []string
 	prefixes   []netip.Prefix
 }
 
-// SetLogExclude は、アクセスログの集計から除く行の条件を決める（アプリの応答の log_exclude）。
-// 空の条件・長すぎる条件・IPアドレスやCIDRでない値は捨てる。どちらかが空なら、何も除かない。
+// SetLogExclude は、ログの集計から除く行の条件を決める（アプリの応答の log_exclude）。
+// 空の条件・長すぎる条件・IPアドレスやCIDRでない値は捨てる。
+// ips が空なら、何も除かない。user_agents が空なら、アクセスログは除かない（エラーログは ips だけで除く）。
 func (c *Collector) SetLogExclude(userAgents, ips []string) {
 	e := &logExclude{}
 	for _, ua := range userAgents {
@@ -45,7 +48,7 @@ func (c *Collector) SetLogExclude(userAgents, ips []string) {
 		}
 	}
 
-	if len(e.userAgents) == 0 || len(e.prefixes) == 0 {
+	if len(e.prefixes) == 0 {
 		e = nil
 	}
 	c.exclude = e
@@ -75,22 +78,12 @@ func parsePrefix(s string) (netip.Prefix, bool) {
 
 // match は、アクセスログの行を除くか。IPを先に比べる（多くの行は、ここで当てはまらない）。
 func (e *logExclude) match(line []byte) bool {
-	if e == nil {
+	if e == nil || len(e.userAgents) == 0 {
 		return false
 	}
 
 	ip, ok := clientIP(line)
-	if !ok {
-		return false
-	}
-	inRange := false
-	for _, p := range e.prefixes {
-		if p.Contains(ip) {
-			inRange = true
-			break
-		}
-	}
-	if !inRange {
+	if !ok || !e.contains(ip) {
 		return false
 	}
 
@@ -106,6 +99,85 @@ func (e *logExclude) match(line []byte) bool {
 	}
 
 	return false
+}
+
+// contains は、IPアドレスが条件の範囲のどれかに当てはまるか。
+func (e *logExclude) contains(ip netip.Addr) bool {
+	for _, p := range e.prefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// matchError は、nginx・Apache のエラーログの行を除くか。行のクライアントのIPアドレス
+// （nginx の「, client: 1.2.3.4,」、Apache の「[client 1.2.3.4:5678]」）が、条件の範囲に当てはまれば除く。
+// 本文（パス・リクエストの行）に同じ形の文字列を書き込んで、ほかの行を除かせられないよう、
+// 行の中のすべての client が読めて、すべて当てはまるときだけ除く。
+func (e *logExclude) matchError(line []byte) bool {
+	if e == nil {
+		return false
+	}
+
+	found := false
+	for _, marker := range [][]byte{[]byte(", client: "), []byte("[client ")} {
+		rest := line
+		for {
+			i := bytes.Index(rest, marker)
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(marker):]
+			ip, ok := errorClientIP(rest, marker[0] == '[')
+			if !ok || !e.contains(ip) {
+				return false
+			}
+			found = true
+		}
+	}
+
+	return found
+}
+
+// errorClientIP は、エラーログの client の後ろの値から、IPアドレスを読む。
+// nginx は「1.2.3.4,」（行の終わりのこともある）、Apache は「1.2.3.4:5678]」「[2001:db8::1]:5678]」「1.2.3.4]」。
+func errorClientIP(s []byte, apache bool) (netip.Addr, bool) {
+	end := bytes.IndexByte(s, ',')
+	if apache {
+		end = bytes.IndexByte(s, ']')
+		if len(s) > 0 && s[0] == '[' {
+			// IPv6 は [アドレス]:ポート
+			close := bytes.IndexByte(s, ']')
+			if close < 0 {
+				return netip.Addr{}, false
+			}
+			return parseClientIP(s[1:close])
+		}
+	}
+	if end < 0 {
+		if apache {
+			return netip.Addr{}, false
+		}
+		end = len(s)
+	}
+	field := bytes.TrimSpace(s[:end])
+	if addr, ok := parseClientIP(field); ok {
+		return addr, true
+	}
+	if !apache {
+		return netip.Addr{}, false
+	}
+
+	// Apache のポート（:5678）を除く
+	if i := bytes.LastIndexByte(field, ':'); i > 0 {
+		if _, err := strconv.ParseUint(string(field[i+1:]), 10, 16); err == nil {
+			return parseClientIP(field[:i])
+		}
+	}
+
+	return netip.Addr{}, false
 }
 
 // clientIP は、combined（common）形式の行から、クライアントのIPアドレスを読む。

@@ -158,7 +158,7 @@ type accessLogs struct {
 	total, s5xx uint64
 	// lastCollect は、集計した時刻（送信に成功したら、次の期間の始まりにする）
 	lastCollect time.Time
-	// exclude は、アクセスログの集計から除く行の条件（Collector の条件を、読む前に移す）
+	// exclude は、ログの集計から除く行の条件（Collector の条件を、読む前に移す）
 	exclude *logExclude
 }
 
@@ -267,7 +267,7 @@ type logFile struct {
 	perIP map[string]uint64
 	// patterns・requests は、窓の中の、型ごと（アクセスログ以外）・リクエストごと（アクセスログ）の件数
 	patterns, requests counter
-	// exclude は、集計から除く行の条件（アクセスログだけ）
+	// exclude は、集計から除く行の条件（アクセスログと、nginx・Apache のエラーログ）
 	exclude *logExclude
 	// templated は、今回の集計で型にした行の数
 	templated int
