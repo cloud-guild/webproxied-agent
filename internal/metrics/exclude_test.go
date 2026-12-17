@@ -65,12 +65,104 @@ func TestSetLogExclude(t *testing.T) {
 		t.Fatalf("上限: %d %d", len(c.exclude.userAgents), len(c.exclude.prefixes))
 	}
 
-	// どちらかが空なら、何も除かない
-	for _, args := range [][2][]string{{{"WebProxied"}, {}}, {{}, {"52.1.2.3"}}, {{""}, {"x"}}} {
+	// ips が空なら、何も除かない
+	for _, args := range [][2][]string{{{"WebProxied"}, {}}, {{""}, {"x"}}, {{}, {}}} {
 		c.SetLogExclude(args[0], args[1])
 		if c.exclude != nil {
 			t.Fatalf("除かない: %+v", args)
 		}
+	}
+
+	// user_agents が空なら、アクセスログは除かず、エラーログは ips だけで除く
+	c.SetLogExclude([]string{}, []string{"52.1.2.3"})
+	if c.exclude.match([]byte(accessLine("52.1.2.3", "/", 200, webproxiedUA))) {
+		t.Fatal("user_agents が空なら、アクセスログは除かない")
+	}
+	if !c.exclude.matchError([]byte(`2026/12/17 07:00:00 [error] 1#1: *1 access forbidden by rule, client: 52.1.2.3, server: x, request: "GET //.env HTTP/1.1", host: "x"`)) {
+		t.Fatal("エラーログは ips だけで除く")
+	}
+}
+
+func TestLogExcludeMatchError(t *testing.T) {
+	c := &Collector{}
+	c.SetLogExclude([]string{"webproxied"}, []string{"35.79.105.81", "2001:db8::/32"})
+	cases := []struct {
+		line string
+		want bool
+	}{
+		// nginx
+		{`2026/12/17 07:00:00 [error] 1234#1234: *5 access forbidden by rule, client: 35.79.105.81, server: example.com, request: "GET //.env HTTP/1.1", host: "example.com"`, true},
+		{`2026/12/17 07:00:00 [error] 1#1: *6 open() "/var/www/html/.git/HEAD" failed (2: No such file or directory), client: 2001:db8::5, server: x, request: "GET /.git/HEAD HTTP/1.1"`, true},
+		{`2026/12/17 07:00:00 [error] 1#1: *7 access forbidden by rule, client: 198.51.100.1, server: x, request: "GET //.env HTTP/1.1"`, false},
+		// 行の終わりの client
+		{`2026/12/17 07:00:00 [info] 1#1: *8 client closed connection while waiting for request, client: 35.79.105.81`, true},
+		// Apache（ポートあり・なし・IPv6）
+		{`[Wed Dec 17 07:00:00.123456 2026] [authz_core:error] [pid 1:tid 2] [client 35.79.105.81:51234] AH01630: client denied by server configuration: /var/www/html/.env`, true},
+		{`[Wed Dec 17 07:00:00 2026] [error] [client 35.79.105.81] File does not exist: /var/www/html/.env`, true},
+		{`[Wed Dec 17 07:00:00.123456 2026] [core:error] [pid 1] [client [2001:db8::5]:51234] AH00037: Symbolic link not allowed`, true},
+		{`[Wed Dec 17 07:00:00.123456 2026] [core:error] [pid 1] [client 2001:db8::5:51234] AH00037: Symbolic link not allowed`, true},
+		{`[Wed Dec 17 07:00:00.123456 2026] [authz_core:error] [pid 1] [client 198.51.100.1:51234] AH01630: client denied`, false},
+		// クライアントのIPが読めない行は除かない
+		{`2026/12/17 07:00:00 [crit] 1#1: accept4() failed (24: Too many open files)`, false},
+		{`2026/12/17 07:00:00 [error] 1#1: *9 x, client: unix:, server: x`, false},
+		// 本文に当社のIPを書き込んでも、ほかの client の行は除かない
+		{`2026/12/17 07:00:00 [error] 1#1: *10 open() "/var/www/html/, client: 35.79.105.81, x" failed (2: No such file or directory), client: 198.51.100.1, server: x, request: "GET /, client: 35.79.105.81, x HTTP/1.1"`, false},
+		{`[Wed Dec 17 07:00:00 2026] [core:error] [pid 1] [client 198.51.100.1:5] File does not exist: /var/www/html/[client 35.79.105.81:1]`, false},
+	}
+	for _, x := range cases {
+		if got := c.exclude.matchError([]byte(x.line)); got != x.want {
+			t.Errorf("%s: got %v", x.line, got)
+		}
+	}
+}
+
+// nginx・Apache のエラーログでは、当社のIPの行を、件数にも型にも数えない。ほかのログは今どおり
+func TestLogExcludeErrorCounts(t *testing.T) {
+	c, dir, now := setupLogs(t)
+	nginxError := filepath.Join(dir, "error.log")
+	apacheError := filepath.Join(dir, "apache-error.log")
+	phpError := filepath.Join(dir, "php-error.log")
+	for _, p := range []string{nginxError, apacheError, phpError} {
+		appendLog(t, p)
+	}
+	c.SetLogs([]LogSpec{
+		{Path: nginxError, Software: "nginx", Kind: "error"},
+		{Path: apacheError, Software: "apache", Kind: "error"},
+		{Path: phpError, Software: "php", Kind: "error"},
+	})
+	c.SetLogExclude([]string{"webproxied"}, []string{"35.79.105.81"})
+	appendLog(t, nginxError,
+		"2026/12/17 07:00:00 [error] 1#1: *1 access forbidden by rule, client: 35.79.105.81, server: x, request: \"GET //.env HTTP/1.1\", host: \"x\"\n",
+		"2026/12/17 07:00:01 [error] 1#1: *2 access forbidden by rule, client: 198.51.100.1, server: x, request: \"GET //.env HTTP/1.1\", host: \"x\"\n",
+		"2026/12/17 07:00:02 [crit] 1#1: accept4() failed (24: Too many open files)\n")
+	appendLog(t, apacheError,
+		"[Wed Dec 17 07:00:00.123456 2026] [authz_core:error] [pid 1:tid 2] [client 35.79.105.81:51234] AH01630: client denied by server configuration: /var/www/html/.env\n",
+		"[Wed Dec 17 07:00:01.123456 2026] [authz_core:error] [pid 1:tid 2] [client 198.51.100.1:51234] AH01630: client denied by server configuration: /var/www/html/.env\n")
+	appendLog(t, phpError, "[17-Dec-2026 07:00:00 UTC] PHP Warning:  x in /var/www/a.php on line 1, client: 35.79.105.81, y\n")
+	*now = now.Add(time.Minute)
+
+	byPath := map[string]Log{}
+	for _, l := range c.Collect(t.Context()).Logs {
+		byPath[l.Path] = l
+	}
+	if got := byPath[nginxError].Counts.(ErrorCounts); got.Error != 1 || got.Crit != 1 {
+		t.Fatalf("nginx の件数: %+v", got)
+	}
+	if got := byPath[apacheError].Counts.(ErrorCounts); got.Error != 1 {
+		t.Fatalf("Apache の件数: %+v", got)
+	}
+	// 型の件数の合計も、除いた行を数えない
+	for path, want := range map[string]uint64{nginxError: 2, apacheError: 1} {
+		total := uint64(0)
+		for _, p := range *byPath[path].Patterns {
+			total += p.Count
+		}
+		if total != want {
+			t.Fatalf("%s の型: %+v", path, *byPath[path].Patterns)
+		}
+	}
+	if got := byPath[phpError].Counts.(PHPErrorCounts); got.Warning != 1 {
+		t.Fatalf("PHP は今どおり: %+v", got)
 	}
 }
 
@@ -147,7 +239,7 @@ func TestClientIP(t *testing.T) {
 	}
 }
 
-// 除いた行は、件数（total・5xx）にも、多いリクエストにも数えない。アクセスログ以外は今どおり数える
+// 除いた行は、件数（total・5xx）にも、多いリクエストにも数えない。nginx のエラーログは、IP だけで除く
 func TestLogExcludeCounts(t *testing.T) {
 	c, dir, now := setupLogs(t)
 	access := filepath.Join(dir, "access.log")
@@ -184,8 +276,8 @@ func TestLogExcludeCounts(t *testing.T) {
 			t.Fatalf("除いた行を数えた: %+v", requests)
 		}
 	}
-	if got := byPath[errorLog].Counts.(ErrorCounts); got.Error != 1 {
-		t.Fatalf("エラーログは今どおり: %+v", got)
+	if got := byPath[errorLog].Counts.(ErrorCounts); got.Error != 0 {
+		t.Fatalf("エラーログの当社のIPの行: %+v", got)
 	}
 
 	// 条件を空にしたら、除かない

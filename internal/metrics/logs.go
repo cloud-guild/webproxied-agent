@@ -35,6 +35,11 @@ var countKinds = map[string][]string{
 	"system":  {LogKindSystem, LogKindAuth},
 }
 
+// webServer は、nginx・Apache のログか（ソフトウェアの無い指定は、第1段階の nginx・Apache のログ）。
+func webServer(software string) bool {
+	return software == "" || software == "nginx" || software == "apache"
+}
+
 // countable は、数えられるソフトウェアと種類か。
 func countable(software, kind string) bool {
 	for _, k := range countKinds[software] {
@@ -113,6 +118,10 @@ const (
 
 // countLine は、1行を数える（ソフトウェアと種類ごとの数え方）。
 func (l *logFile) countLine(line []byte) {
+	// WebProxied 自身のアクセスで出た nginx・Apache のエラーは、件数にも、型にも数えない
+	if l.kind == LogKindError && webServer(l.software) && l.exclude.matchError(line) {
+		return
+	}
 	if l.kind != LogKindAccess {
 		l.countPattern(line)
 	}

@@ -72,10 +72,11 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 
     リクエストの行（`"GET /path HTTP/1.1"`）は、パスを伏せて残します。
 
-- WebProxied 自身の診断・監視のアクセスは、アクセスログの件数にも、多いリクエストにも数えません（結果が歪まないように）。
+- WebProxied 自身の診断・監視のアクセスは、ログの件数にも、多いリクエスト・伏せた型にも数えません（結果が歪まないように）。
   - 除く条件（IPアドレス・CIDR と、User-Agent）は、WebProxied から受け取ります。
-  - 行のクライアントのIPアドレス（先頭のフィールド。先頭に応答の時間などを足した形式では、日時の前の `<IP> <ident> <user>` の並び）が条件のどれかに当てはまり、かつ User-Agent が条件のどれかを含む（大文字・小文字は区別しない）行だけを除きます。どちらか一方だけでは除きません。
-  - User-Agent を記録しない形式（common）のログでは、除きません。エラーログ・システムのログなどは、今までどおり数えます。
+  - アクセスログ：行のクライアントのIPアドレス（先頭のフィールド。先頭に応答の時間などを足した形式では、日時の前の `<IP> <ident> <user>` の並び）が条件のどれかに当てはまり、かつ User-Agent が条件のどれかを含む（大文字・小文字は区別しない）行だけを除きます。どちらか一方だけでは除きません。User-Agent を記録しない形式（common）のログでは、除きません。
+  - nginx・Apache のエラーログ：行のクライアントのIPアドレス（nginx の `client: 1.2.3.4,`、Apache の `[client 1.2.3.4:5678]`）が条件のどれかに当てはまる行を除きます（エラーログには User-Agent が残らないため）。1つの行に client が複数あるときは、すべてが当てはまるときだけ除きます。
+  - PHP・php-fpm・MariaDB・システム・認証のログは、今までどおり数えます。
 
 - ログの候補は、設定ファイル（nginx の `access_log`・`error_log`・`log_format`、Apache の `CustomLog`・`ErrorLog`・`LogFormat`、php.ini・php-fpm の `error_log`・`slowlog`、MariaDB の `log_error`・`slow_query_log_file`）と、よくある場所（`/var/log/nginx`・`apache2`・`httpd`・`php-fpm`・`mariadb`・`mysql`、`/var/log/syslog`・`messages`・`auth.log`・`secure`）から探します。アクセスログの形式は、状態のコードの位置が combined・common と同じものだけを示します。
 - IPアドレスは、インターフェースに付いたものだけです（コンテナ・VPNのものは除きます）。EC2 のパブリックIPのように、サーバーの外で付くアドレスは見えません。
