@@ -85,7 +85,9 @@ func TestLogs(t *testing.T) {
 	noPatterns, noRequests := &[]Pattern{}, &[]Request{}
 	want := []Log{
 		{Path: access, Kind: "access", WindowStart: start, WindowSeconds: 60, Readable: true, Counts: AccessCounts{Total: 4, Status4xx: 2, Status5xx: 1},
-			TopRequests: &[]Request{{"GET", "/", "4xx", 2}, {"GET", "/", "2xx", 1}, {"GET", "/", "5xx", 1}}},
+			TopRequests:   &[]Request{{"GET", "/", "4xx", 2}, {"GET", "/", "2xx", 1}, {"GET", "/", "5xx", 1}},
+			TopClients:    &[]Client{{"10.0.0.1", 4, 2, 1}},
+			TopUserAgents: &[]UserAgent{{"test", 4}}},
 		{Path: errorLog, Kind: "error", WindowStart: start, WindowSeconds: 60, Readable: true,
 			Counts: ErrorCounts{Emerg: 1, Alert: 1, Crit: 1, Error: 2, Warn: 1, UpstreamTimeout: 1, UpstreamFailed: 1, TooManyOpenFiles: 1},
 			Patterns: &[]Pattern{
@@ -97,7 +99,7 @@ func TestLogs(t *testing.T) {
 				{"x", str("notice"), 1},
 				{"x", str("warn"), 1},
 			}},
-		{Path: filepath.Join(dir, "json.log"), Kind: "access", WindowStart: start, WindowSeconds: 60, Error: str("unsupported_format:" + filepath.Join(dir, "json.log")), Counts: AccessCounts{}, TopRequests: noRequests},
+		{Path: filepath.Join(dir, "json.log"), Kind: "access", WindowStart: start, WindowSeconds: 60, Error: str("unsupported_format:" + filepath.Join(dir, "json.log")), Counts: AccessCounts{}, TopRequests: noRequests, TopClients: &[]Client{}, TopUserAgents: &[]UserAgent{}},
 		{Path: filepath.Join(dir, "missing.log"), Kind: "error", WindowStart: start, WindowSeconds: 60, Error: str("not_found:" + filepath.Join(dir, "missing.log")), Counts: ErrorCounts{}, Patterns: noPatterns},
 		{Path: "/etc/passwd", Kind: "error", WindowStart: start, WindowSeconds: 60, Error: str("not_allowed:/etc/passwd"), Counts: ErrorCounts{}, Patterns: noPatterns},
 	}
