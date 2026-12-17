@@ -215,6 +215,8 @@ func (a *accessLogs) list(now time.Time) []Log {
 		l.Counts = f.countsJSON()
 		if f.kind == LogKindAccess {
 			l.TopRequests = f.requestsJSON()
+			l.TopClients = f.clientsJSON()
+			l.TopUserAgents = f.userAgentsJSON()
 		} else {
 			l.Patterns = f.patternsJSON()
 		}
@@ -242,6 +244,7 @@ func (a *accessLogs) commit() {
 	a.total, a.s5xx = 0, 0
 	for _, f := range a.files {
 		f.windowStart, f.counts, f.perIP, f.patterns, f.requests = a.lastCollect, [numCounts]uint64{}, nil, nil, nil
+		f.clients, f.userAgents = nil, nil
 	}
 }
 
@@ -285,7 +288,9 @@ type logFile struct {
 	// 後から作られたログや、入れ替わった新しいログは、先頭から読む
 	startAtEnd bool
 	// missing は、ログが消えたまま、続けて集計した回数
-	missing int
+	missing    int
+	clients    clientCounter
+	userAgents counter
 	// head は、ログの先頭（copytruncate で中身が入れ替わったかを見分ける）
 	head []byte
 }

@@ -70,7 +70,9 @@ type Log struct {
 	// Patterns は、アクセスログ以外の、伏せた型ごとの件数（多いものから最大20件）。
 	Patterns *[]Pattern `json:"patterns,omitempty"`
 	// TopRequests は、アクセスログの、リクエストごとの件数（多いものから最大20件）。
-	TopRequests *[]Request `json:"top_requests,omitempty"`
+	TopRequests   *[]Request   `json:"top_requests,omitempty"`
+	TopClients    *[]Client    `json:"top_clients,omitempty"`
+	TopUserAgents *[]UserAgent `json:"top_user_agents,omitempty"`
 }
 
 // AccessCounts は、アクセスログの件数。
@@ -134,6 +136,7 @@ func (l *logFile) countLine(line []byte) {
 			l.counts[access5xx]++
 		}
 		l.countRequest(line, status)
+		l.countClient(line, status)
 		return
 	case l.software == "php":
 		l.countPHP(line)
