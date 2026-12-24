@@ -17,9 +17,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/cloud-guild/webproxied-agent/internal/rootfs"
 )
 
 // ConfigPath は、sshd の設定ファイル。
@@ -214,7 +217,7 @@ func (r *reader) file(name string, depth int, ctx context, required bool) {
 		}
 
 		for i, k := range keys {
-			if !contains(k.names, keyword) {
+			if !slices.Contains(k.names, keyword) {
 				continue
 			}
 			s := r.states[i]
@@ -287,17 +290,10 @@ func (r *reader) expand(pattern string) ([]string, string) {
 
 	if strings.ContainsAny(dir, "*?[") {
 		// ディレクトリの部分の glob（めったに無い）。読めないディレクトリは、区別できない
-		matches, err := filepath.Glob(filepath.Join(r.root, pattern))
+		paths, err := rootfs.Glob(r.root, pattern)
 		if err != nil {
 			return nil, limit("parse_error:" + pattern)
 		}
-		var paths []string
-		for _, m := range matches {
-			if rel, err := filepath.Rel(r.root, m); err == nil {
-				paths = append(paths, "/"+filepath.ToSlash(rel))
-			}
-		}
-		sort.Strings(paths)
 		return paths, ""
 	}
 
@@ -386,16 +382,6 @@ func split(line string) []string {
 	}
 
 	return words
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-
-	return false
 }
 
 func limit(s string) string {

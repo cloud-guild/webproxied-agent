@@ -9,11 +9,10 @@ package apps
 import (
 	"os"
 	"path"
-	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/cloud-guild/webproxied-agent/internal/metrics"
+	"github.com/cloud-guild/webproxied-agent/internal/rootfs"
 )
 
 // ログのソフトウェアと種類（第2段階）
@@ -78,16 +77,8 @@ func readINI(data []byte) []iniEntry {
 func (s *state) globFiles(patterns []string) []string {
 	var out []string
 	for _, p := range patterns {
-		matches, err := filepath.Glob(s.sys(p))
-		if err != nil {
-			continue
-		}
-		sort.Strings(matches)
-		for _, m := range matches {
-			if rel, err := filepath.Rel(s.sys("/"), m); err == nil {
-				out = append(out, "/"+filepath.ToSlash(rel))
-			}
-		}
+		paths, _ := rootfs.Glob(s.root, p)
+		out = append(out, paths...)
 	}
 
 	return out

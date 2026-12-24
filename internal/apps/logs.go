@@ -151,18 +151,7 @@ func (s *state) scanLogs() {
 		if s.stopped() {
 			return
 		}
-		entries, err := os.ReadDir(s.sys(d.dir))
-		if err != nil {
-			continue
-		}
-		for i, e := range entries {
-			if i >= maxLogScanFiles {
-				break
-			}
-			name := e.Name()
-			if strings.HasPrefix(name, ".") || e.IsDir() || !(strings.HasSuffix(name, ".log") || strings.HasSuffix(name, "_log")) {
-				continue
-			}
+		for _, name := range s.logNames(d.dir) {
 			kind := ""
 			switch {
 			case strings.Contains(name, "error"):
