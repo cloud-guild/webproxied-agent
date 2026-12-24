@@ -83,7 +83,7 @@ func (e *logExclude) match(line []byte) bool {
 	}
 
 	ip, ok := clientIP(line)
-	if !ok || !e.contains(ip) {
+	if !ok || !e.contains(ip) || !e.containsAll(dashAddrs(line)) {
 		return false
 	}
 
@@ -110,6 +110,16 @@ func (e *logExclude) contains(ip netip.Addr) bool {
 	}
 
 	return false
+}
+
+func (e *logExclude) containsAll(ips []netip.Addr) bool {
+	for _, ip := range ips {
+		if !e.contains(ip) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // matchError は、nginx・Apache のエラーログの行を除くか。行のクライアントのIPアドレス
@@ -202,13 +212,12 @@ func clientIP(line []byte) (netip.Addr, bool) {
 	if open < 1 || line[open-1] != ' ' {
 		return netip.Addr{}, false
 	}
-
-	rest := line[:open-1]
-	if addr, ok := addrBeforeDash(rest); ok {
-		return addr, true
+	if addrs := dashAddrs(line); len(addrs) > 0 {
+		return addrs[0], true
 	}
 
 	// [ の前の、user・ident を飛ばした、その前のフィールド
+	rest := line[:open-1]
 	for range 2 {
 		sp := bytes.LastIndexByte(rest, ' ')
 		if sp <= 0 {
@@ -221,14 +230,24 @@ func clientIP(line []byte) (netip.Addr, bool) {
 	return parseClientIP(rest[start:])
 }
 
-func addrBeforeDash(s []byte) (netip.Addr, bool) {
+func dashAddrs(line []byte) []netip.Addr {
+	end := bytes.Index(line, []byte(`] "`))
+	if end < 0 {
+		return nil
+	}
+	s := line[:end]
+	if open := bytes.LastIndexByte(s, '['); open >= 0 {
+		s = s[:open]
+	}
+
+	var addrs []netip.Addr
 	for {
 		i := bytes.Index(s, []byte(" - "))
 		if i < 0 {
-			return netip.Addr{}, false
+			return addrs
 		}
 		if addr, ok := parseClientIP(s[bytes.LastIndexByte(s[:i], ' ')+1 : i]); ok {
-			return addr, true
+			addrs = append(addrs, addr)
 		}
 		s = s[i+2:]
 	}
