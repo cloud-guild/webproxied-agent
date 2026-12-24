@@ -126,7 +126,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 テスト：
 
 ```sh
-docker run --rm -v "$PWD":/src -w /src golang:1.24-bookworm go test ./...
+docker run --rm -v "$PWD":/src -w /src golang:1.27.5-bookworm go test ./...
 ```
 
 リリース：

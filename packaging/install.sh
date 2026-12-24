@@ -191,7 +191,11 @@ if ! "$OPENSSL" pkeyutl -verify -pubin -inkey "$WORK/release.pub.pem" -rawin -in
         "配布物が改ざんされている可能性があるため、導入を中止しました。" \
         "WebProxiedのサポートへお問い合わせください。"
 fi
-echo "署名を検証しました"
+SIGNED_VERSION="$(sed -n 's/^version: //p' "$WORK/checksums.txt" | head -n 1)"
+if [ "$VERSION" != "latest" ] && [ "$SIGNED_VERSION" != "$VERSION" ]; then
+    fail "署名された版（${SIGNED_VERSION:-不明}）が、指定した版（${VERSION}）と違うため、導入を中止しました。"
+fi
+echo "署名を検証しました（${SIGNED_VERSION:-版は不明}）"
 
 EXPECTED="$(grep " ${ASSET}\$" "$WORK/checksums.txt" | awk '{print $1}')"
 ACTUAL="$(sha256sum "$WORK/$ASSET" | awk '{print $1}')"
@@ -214,8 +218,7 @@ read_sshd
 
 # 実行ファイルは、自動更新で置き換えられるよう、エージェントのユーザーが書ける場所に置く
 install -d -o webproxied-agent -g webproxied-agent -m 0755 "$PREFIX"
-rm -f "$PREFIX/webproxied-agent.new" "$PREFIX/webproxied-agent.update-pending"
-install -o webproxied-agent -g webproxied-agent -m 0755 "$WORK/$ASSET" "$PREFIX/webproxied-agent"
+install_binary < "$WORK/$ASSET" || fail "実行ファイルを置けませんでした（${PREFIX}）"
 
 install -d -m 0750 -g webproxied-agent "$CONFIG_DIR"
 umask 027
@@ -264,6 +267,12 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
 CapabilityBoundingSet=
 ReadWritePaths=/opt/webproxied-agent
 
@@ -274,11 +283,7 @@ systemctl daemon-reload
 acl_timer
 
 echo "WebProxiedへ接続できるか確かめています"
-if command -v runuser >/dev/null 2>&1; then
-    runuser -u webproxied-agent -- "$PREFIX/webproxied-agent" once || send_failed
-else
-    su -s /bin/sh webproxied-agent -c "$PREFIX/webproxied-agent once" || send_failed
-fi
+as_agent "$PREFIX/webproxied-agent once" || send_failed
 
 # 入れ直し（トークンの作り直し・版の更新）でも、新しい設定と実行ファイルで動くよう、再起動する
 systemctl enable webproxied-agent >/dev/null 2>&1
@@ -287,6 +292,24 @@ echo "導入しました。WebProxiedのサーバーの画面で、接続でき�
 summary
 
 sshd_hint
+}
+
+as_agent() {
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u "$AGENT_USER" -- /bin/sh -c "$1"
+    else
+        su -s /bin/sh -c "$1" "$AGENT_USER"
+    fi
+}
+
+install_binary() {
+    as_agent "set -e
+        umask 022
+        cd '$PREFIX'
+        rm -rf webproxied-agent.new webproxied-agent.update-pending
+        cat > webproxied-agent.new
+        chmod 0755 webproxied-agent.new
+        mv -f webproxied-agent.new webproxied-agent"
 }
 
 # send_failed は、WebProxiedへ送れなかったときに、確かめることを出して止める。
@@ -324,23 +347,20 @@ has_acl() {
 }
 
 # remove_acl は、ディレクトリ（と中のファイル）から、エージェントのユーザーの ACL を外す（ほかの項目が無ければ、元の権限に戻す）。無くても止まらない。
-# シンボリックリンクは辿らない（-P）
+# シンボリックリンクは辿らない（find は既定で辿らない）
 remove_acl() {
     [ -d "$1" ] || return 0
     command -v setfacl >/dev/null 2>&1 || return 0
-    # -n: マスクを計算し直さない（計算し直すと、group の項目まで広がり、グループの実効の権限が広がることがある）
-    setfacl -R -P -n -x "u:${AGENT_USER}" "$1" 2>/dev/null || true
-    setfacl -n -x "d:u:${AGENT_USER}" "$1" 2>/dev/null || true
     find "$1" \( -type d -o -type f \) 2>/dev/null | while IFS= read -r f; do
-        tidy_acl "$f"
+        remove_path_acl "$f"
     done
 }
 
-# tidy_acl は、ACL に名前の付いたユーザー・グループが残っていなければ、足したときにできた項目（マスク・デフォルトACL の基本の項目）を外し、
+# tidy_acl は、3番の口で開いているものの ACL に名前の付いたユーザー・グループが残っていなければ、足したときにできた項目（マスク・デフォルトACL の基本の項目）を外し、
 # 元の権限（ACL の無い状態）に戻す。名前の付いた項目が残っていれば（管理者が足したもの）、それは残す。
 tidy_acl() {
     command -v getfacl >/dev/null 2>&1 || return 0
-    acl="$(getfacl -p --omit-header "$1" 2>/dev/null)" || return 0
+    acl="$(getfacl -p --omit-header /proc/self/fd/3 2>/dev/null)" || return 0
     if ! printf '%s\n' "$acl" | grep -Eq '^(default:)?(user|group):[^:]+:'; then
         # ACL を外すと、グループの権限は group の項目のままになり、マスクで絞っていた分が広がることがある
         # （デフォルトACL の下で作られたファイルは、group の項目がディレクトリのグループのビットになり、作成時のモードはマスクだけを絞る）。
@@ -352,12 +372,12 @@ tidy_acl() {
         for b in r w x; do
             case "$g" in *"$b"*) case "$m" in *"$b"*) eff="${eff}$b" ;; esac ;; esac
         done
-        if setfacl -b "$1" 2>/dev/null && [ -n "$g" ]; then
-            chmod "g=${eff}" "$1" 2>/dev/null || true
+        if setfacl -b /proc/self/fd/3 2>/dev/null && [ -n "$g" ]; then
+            chmod "g=${eff}" /proc/self/fd/3 2>/dev/null || true
         fi
     elif printf '%s\n' "$acl" | grep -q '^default:' && ! printf '%s\n' "$acl" | grep -Eq '^default:(user|group):[^:]+:'; then
         # デフォルトACL に基本の項目しか残っていない（新しいファイルの権限を、元どおり umask で決めるため外す）
-        setfacl -k "$1" 2>/dev/null || true
+        setfacl -k /proc/self/fd/3 2>/dev/null || true
     fi
 }
 
@@ -427,20 +447,42 @@ add_acl() {
         else
             add_user_acl "$f" r || exit 1
         fi
-    done && setfacl -d -m "u:${AGENT_USER}:r" "$1"
+    done && add_default_acl "$1"
+}
+
+add_default_acl() {
+    set_default_acl "$1" 3<"$1"
+}
+
+set_default_acl() {
+    pinned "$1" && setfacl -d -m "u:${AGENT_USER}:r" /proc/self/fd/3
 }
 
 # ADD_USER_ACL_FUNC は、add_user_acl の定義（ローテーションの後に付け直す命令にも、同じものを入れる）。
 ADD_USER_ACL_FUNC='
+pinned() {
+    case "$1" in
+        /var/log/*) want="$(readlink -f /var/log)${1#/var/log}" ;;
+        /etc/ssh/*) want="$(readlink -f /etc/ssh)${1#/etc/ssh}" ;;
+        *) want="$1" ;;
+    esac
+    [ "$(readlink /proc/self/fd/3)" = "$want" ]
+}
 # add_user_acl は、エージェントのユーザーの ACL（$2: r・rx）を足す。すでにマスクがあれば、マスクに $2 を足し、
 # group の項目は、今の実効の権限（group の項目とマスクの両方にあるもの）にする（マスクを広げても、グループの実効の権限が広がらないように。
 # デフォルトACL の下で 0600 で作られたログは、group の項目がディレクトリのビットのまま、マスクだけが絞られている）。
 add_user_acl() {
-    acl="$(getfacl -p --omit-header "$1" 2>/dev/null)" || return 1
+    [ -f "$1" ] || [ -d "$1" ] || return 1
+    set_user_acl "$1" "$2" 3<"$1"
+}
+
+set_user_acl() {
+    pinned "$1" || return 1
+    acl="$(getfacl -p --omit-header /proc/self/fd/3 2>/dev/null)" || return 1
     mask="$(printf "%s\n" "$acl" | sed -n "s/^mask::\([rwx-]*\).*/\1/p" | head -n 1)"
     if [ -z "$mask" ]; then
         # ACL の無いファイル：マスクは、グループのビットと $2 を合わせたものになる（グループの実効の権限は変わらない）
-        setfacl -m "u:${AGENT_USER}:$2" "$1"
+        setfacl -m "u:${AGENT_USER}:$2" /proc/self/fd/3
         return
     fi
     g="$(printf "%s\n" "$acl" | sed -n "s/^group::\([rwx-]*\).*/\1/p" | head -n 1)"
@@ -451,7 +493,7 @@ add_user_acl() {
         case "$g" in *"$b"*) case "$mask" in *"$b"*) eff="${eff}$b" ;; esac ;; esac
     done
     [ -n "$eff" ] || eff="---"
-    setfacl -n -m "u:${AGENT_USER}:$2,g::${eff},m::${new}" "$1"
+    setfacl -n -m "u:${AGENT_USER}:$2,g::${eff},m::${new}" /proc/self/fd/3
 }
 '
 eval "$ADD_USER_ACL_FUNC"
@@ -628,12 +670,12 @@ readable() {
 }
 for f in $LOG_ACL_FILES; do
     [ -f "$f" ] && ! [ -L "$f" ] || continue
-    readable "$f" || add_user_acl "$f" r || true
+    readable "$f" || add_user_acl "$f" r 2>/dev/null || true
 done
 for d in $LOG_ACL_DIRS; do
     [ -d "$d" ] && ! [ -L "$d" ] || continue
     find "$d" -type f 2>/dev/null | while IFS= read -r f; do
-        readable "$f" || add_user_acl "$f" r || true
+        readable "$f" || add_user_acl "$f" r 2>/dev/null || true
     done
 done
 exit 0
@@ -648,6 +690,18 @@ Description=WebProxied Agent: ログのローテーションの後に、読み�
 [Service]
 Type=oneshot
 ExecStart=${ACL_SCRIPT}
+TimeoutStartSec=4min
+ProtectSystem=strict
+ReadWritePaths=/var/log
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_FOWNER
 UNIT
     cat > "/etc/systemd/system/${ACL_UNIT}.timer" <<UNIT
 [Unit]
@@ -744,11 +798,7 @@ agent_can_read() {
         script="${script}[ -r '$f' ] || exit 1; if [ -d '$f' ]; then [ -x '$f' ] || exit 1; fi; "
     done
     script="${script}exit 0"
-    if command -v runuser >/dev/null 2>&1; then
-        runuser -u "$AGENT_USER" -- /bin/sh -c "$script" 2>/dev/null
-    else
-        su -s /bin/sh -c "$script" "$AGENT_USER" 2>/dev/null
-    fi
+    as_agent "$script" 2>/dev/null
 }
 
 # sshd_targets は、読み取りを足す候補（sshd_config・sshd_config.d・その中の *.conf。この順）を SSHD_TARGETS に入れる。
@@ -772,7 +822,7 @@ sshd_targets() {
 # add_path_acl は、ファイルに読み取り、ディレクトリに読み取りと通過と、新しいファイルに引き継ぐデフォルトACL を足す。
 add_path_acl() {
     if [ -d "$1" ]; then
-        add_user_acl "$1" rx && setfacl -d -m "u:${AGENT_USER}:r" "$1"
+        add_user_acl "$1" rx && add_default_acl "$1"
     else
         add_user_acl "$1" r
     fi
@@ -781,12 +831,20 @@ add_path_acl() {
 # remove_path_acl は、ファイル・ディレクトリから、エージェントのユーザーの ACL を外す（ほかの項目が無ければ、元の権限に戻す）。無くても止まらない。
 remove_path_acl() {
     [ -e "$1" ] && ! [ -L "$1" ] || return 0
+    [ -f "$1" ] || [ -d "$1" ] || return 0
     command -v setfacl >/dev/null 2>&1 || return 0
-    setfacl -n -x "u:${AGENT_USER}" "$1" 2>/dev/null || true
-    if [ -d "$1" ]; then
-        setfacl -n -x "d:u:${AGENT_USER}" "$1" 2>/dev/null || true
+    { drop_acl "$1" 3<"$1"; } 2>/dev/null || true
+}
+
+# drop_acl は、3番の口で開いているものから外す。
+# -n: マスクを計算し直さない（計算し直すと、group の項目まで広がり、グループの実効の権限が広がることがある）
+drop_acl() {
+    pinned "$1" || return 1
+    setfacl -n -x "u:${AGENT_USER}" /proc/self/fd/3 || true
+    if [ -d /proc/self/fd/3 ]; then
+        setfacl -n -x "d:u:${AGENT_USER}" /proc/self/fd/3 || true
     fi
-    tidy_acl "$1"
+    tidy_acl
 }
 
 # read_sshd は、SSHの設定を、エージェントのユーザーが読めないときに、読めないものにだけ読み取りの ACL を足す。

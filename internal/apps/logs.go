@@ -70,6 +70,9 @@ type logRef struct {
 }
 
 func (s *state) addLog(r logRef) {
+	if r.path != journalPath && !ValidDirectory(r.path) {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.stop {

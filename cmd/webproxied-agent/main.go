@@ -187,16 +187,16 @@ func once(path string) int {
 
 // run は、決めた間隔で送り続ける（systemdのサービスとして動かす）。
 func run(path string) int {
-	cfg, c, ok := load(path)
-	if !ok {
-		return 1
-	}
-
 	// 更新した版が、続けて送信に失敗していたら、元の版へ戻す
 	if rolledBack, err := update.CheckRollback(); err != nil {
 		log.Printf("元の版へ戻せませんでした: %v", err)
 	} else if rolledBack {
 		log.Print("更新した版が送信に成功しないため、元の版へ戻しました。再起動します")
+		return 1
+	}
+
+	cfg, c, ok := load(path)
+	if !ok {
 		return 1
 	}
 
@@ -273,9 +273,7 @@ func run(path string) int {
 			if res.AppDirectories != nil && ac.SetDirectories(res.AppDirectories) {
 				schedule.requested()
 			}
-			if res.IntervalSeconds >= 30 {
-				interval = time.Duration(res.IntervalSeconds) * time.Second
-			}
+			interval = nextInterval(interval, res.IntervalSeconds)
 			if res.AutoUpdate != nil {
 				// アプリの画面で自動更新をオフにしたら、それに従う（設定ファイルでオフにしていれば、オフのまま）
 				updates.app = *res.AutoUpdate
@@ -313,6 +311,14 @@ func run(path string) int {
 		}
 		timer.Reset(wait)
 	}
+}
+
+func nextInterval(current time.Duration, seconds int) time.Duration {
+	if seconds < config.MinIntervalSeconds {
+		return current
+	}
+
+	return time.Duration(min(seconds, config.MaxIntervalSeconds)) * time.Second
 }
 
 // short は、ログに残す依頼の値を、長さの上限で切る。

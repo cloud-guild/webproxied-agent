@@ -16,6 +16,11 @@ import (
 // DefaultPath は、設定ファイルの既定の場所。
 const DefaultPath = "/etc/webproxied-agent/agent.conf"
 
+const (
+	MinIntervalSeconds = 30
+	MaxIntervalSeconds = 86400
+)
+
 // Config は、エージェントの設定。
 type Config struct {
 	// APIURL は、アプリのURL（例: https://webproxied.com）。
@@ -66,10 +71,10 @@ func Parse(r interface{ Read([]byte) (int, error) }) (*Config, error) {
 			cfg.Token = value
 		case "INTERVAL_SECONDS":
 			seconds, err := strconv.Atoi(value)
-			if err != nil || seconds < 30 {
-				return nil, fmt.Errorf("%d行目: INTERVAL_SECONDSは30以上の整数にしてください", line)
+			if err != nil || seconds < MinIntervalSeconds {
+				return nil, fmt.Errorf("%d行目: INTERVAL_SECONDSは%d以上の整数にしてください", line, MinIntervalSeconds)
 			}
-			cfg.Interval = time.Duration(seconds) * time.Second
+			cfg.Interval = time.Duration(min(seconds, MaxIntervalSeconds)) * time.Second
 		case "AUTO_UPDATE":
 			cfg.AutoUpdate = value != "false" && value != "0" && value != "no"
 		case "ALLOW_INSECURE_HTTP":

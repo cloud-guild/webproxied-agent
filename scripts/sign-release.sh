@@ -7,7 +7,14 @@ set -eu
 TAG="${1:?リリースのタグを指定してください（例: v1.2.3）}"
 KEY="${2:?秘密鍵を指定してください}"
 REPO="cloud-guild/webproxied-agent"
-GO_IMAGE="golang:1.24.13-bookworm"
+
+case "$TAG" in
+    v[0-9]*) ;;
+    *) echo "エラー: タグは v1.2.3 の形で指定してください: ${TAG}" >&2; exit 2 ;;
+esac
+case "$TAG" in
+    *[!A-Za-z0-9.-]*) echo "エラー: タグに使えない文字があります: ${TAG}" >&2; exit 2 ;;
+esac
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -16,6 +23,20 @@ gh release download "$TAG" --repo "$REPO" --pattern checksums.txt --dir "$WORK"
 
 # タグのコードを取り出し、リリースと同じ方法で作り直す
 git clone --quiet --depth 1 --branch "$TAG" "https://github.com/${REPO}.git" "$WORK/src"
+
+LOCAL="$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}")" || {
+    echo "エラー: 手元のリポジトリに、タグ ${TAG} がありません。このリポジトリの中で、タグを付けた後に実行してください。" >&2
+    exit 1
+}
+REMOTE="$(git -C "$WORK/src" rev-parse HEAD)"
+if [ "$LOCAL" != "$REMOTE" ]; then
+    echo "エラー: タグ ${TAG} の指すコミットが、手元（${LOCAL}）と GitHub（${REMOTE}）で違います。署名しません。" >&2
+    exit 1
+fi
+
+GO_VERSION="$(sed -n 's/^toolchain go\([0-9.]*\)$/\1/p' "$WORK/src/go.mod")"
+[ -n "$GO_VERSION" ] || { echo "エラー: go.mod の toolchain を読めません。署名しません。" >&2; exit 1; }
+GO_IMAGE="golang:${GO_VERSION}-bookworm"
 docker run --rm -v "$WORK/src":/src -w /src -e CGO_ENABLED=0 "$GO_IMAGE" sh -c "
   for arch in amd64 arm64; do
     GOOS=linux GOARCH=\$arch go build -trimpath -buildvcs=false -ldflags '-s -w -X main.version=${TAG}' -o dist/webproxied-agent_linux_\$arch ./cmd/webproxied-agent

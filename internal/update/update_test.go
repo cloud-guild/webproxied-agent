@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -117,4 +118,19 @@ func TestEmbeddedKeysMatchInstallScript(t *testing.T) {
 		}
 	}
 	t.Fatal("install.sh の PUBLIC_KEY_PEM が、keys/*.pub にありません")
+}
+
+func TestServiceUnitMatchesInstallScript(t *testing.T) {
+	script, err := os.ReadFile("../../packaging/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit, err := os.ReadFile("../../packaging/webproxied-agent.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)webproxied-agent\.service <<'UNIT'\n(.*?)\nUNIT\n`).FindSubmatch(script)
+	if m == nil || strings.TrimSpace(string(m[1])) != strings.TrimSpace(string(unit)) {
+		t.Fatal("install.sh のサービスの定義が、packaging/webproxied-agent.service と違います")
+	}
 }

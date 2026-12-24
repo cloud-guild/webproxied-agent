@@ -149,6 +149,11 @@ func (c *Collector) Collect(ctx context.Context) []Application {
 		c.running[p] = done
 		go func(p string, out chan<- Application) {
 			defer close(done)
+			defer func() {
+				if recover() != nil {
+					out <- failed(p, "read_error")
+				}
+			}()
 			out <- collectDir(p)
 		}(p, results[i])
 	}
