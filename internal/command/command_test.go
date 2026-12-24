@@ -46,6 +46,13 @@ func TestRunEnvironment(t *testing.T) {
 
 func TestTrusted(t *testing.T) {
 	dir := t.TempDir()
+	if os.Getuid() == 0 {
+		var err error
+		if dir, err = os.MkdirTemp("/", "trusted"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+	}
 	path := filepath.Join(dir, "tool")
 	os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755)
 	os.Chmod(dir, 0o755)
@@ -77,6 +84,32 @@ func TestTrusted(t *testing.T) {
 		if _, err := Run(context.Background(), Options{}, path); !errors.Is(err, ErrUntrusted) {
 			t.Fatalf("絶対パスでも確かめない: %v", err)
 		}
+	}
+}
+
+func TestTrustedParents(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("rootだけ")
+	}
+	dir, err := os.MkdirTemp("/", "trusted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	os.Chmod(dir, 0o755)
+	os.Mkdir(filepath.Join(dir, "bin"), 0o755)
+	path := filepath.Join(dir, "bin", "tool")
+	os.WriteFile(path, []byte("#!/bin/sh\necho \"$0\"\n"), 0o755)
+
+	link := filepath.Join(dir, "link")
+	os.Symlink(path, link)
+	if out, err := Run(context.Background(), Options{}, link); err != nil || string(out) != path+"\n" {
+		t.Fatalf("リンクの先を実行しない: %q %v", out, err)
+	}
+
+	os.Chown(dir, 1000, 1000)
+	if err := Trusted(path); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("上のディレクトリを、root以外が書き換えられるのに信頼する: %v", err)
 	}
 }
 

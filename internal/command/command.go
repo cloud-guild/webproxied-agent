@@ -44,29 +44,35 @@ var ErrNotFound = errors.New("実行ファイルが見つかりません")
 // ErrUntrusted は、実行ファイルを、root以外が書き換えられるとき（/usr/local を一般のユーザーに渡している環境などで、偽のコマンドを実行しない）。
 var ErrUntrusted = errors.New("実行ファイルを、root以外が書き換えられます")
 
-// Trusted は、実行ファイル（シンボリックリンクなら、その先）とそのディレクトリが、rootの所有で、グループや他の人が書けないかを確かめる。
+// Trusted は、実行ファイル（シンボリックリンクなら、その先）と、/ までの上のディレクトリが、rootの所有で、グループや他の人が書けないかを確かめる。
 func Trusted(path string) error {
+	_, err := resolve(path)
+	return err
+}
+
+func resolve(path string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 
 	info, err := os.Stat(resolved)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	if !RequireRootOwner {
-		return nil
+		return resolved, nil
 	}
 
-	for _, p := range []string{resolved, filepath.Dir(resolved)} {
-		info, err := os.Stat(p)
+	for p := resolved; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
 		if err != nil || !ownedByRoot(info) || info.Mode().Perm()&0o022 != 0 {
-			return ErrUntrusted
+			return "", ErrUntrusted
+		}
+		if p == filepath.Dir(p) {
+			return resolved, nil
 		}
 	}
-
-	return nil
 }
 
 // LookPath は、名前から実行ファイルを探す（SearchDirsだけを探す）。
@@ -89,15 +95,15 @@ func LookPath(name string) (string, error) {
 // 終了の状態が0でなくても、それまでの出力を返す。
 func Run(ctx context.Context, opts Options, name string, args ...string) ([]byte, error) {
 	path := name
-	if filepath.IsAbs(name) {
-		if err := Trusted(name); err != nil {
-			return nil, err
-		}
-	} else {
+	if !filepath.IsAbs(name) {
 		var err error
 		if path, err = LookPath(name); err != nil {
 			return nil, err
 		}
+	}
+	resolved, err := resolve(path)
+	if err != nil {
+		return nil, err
 	}
 
 	if opts.Timeout <= 0 {
@@ -111,7 +117,8 @@ func Run(ctx context.Context, opts Options, name string, args ...string) ([]byte
 	defer cancel()
 
 	out := &limitedBuffer{limit: opts.Limit}
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := exec.CommandContext(ctx, resolved, args...)
+	cmd.Args[0] = path
 	cmd.Stdout = out
 	if opts.Stderr {
 		cmd.Stderr = out
@@ -122,7 +129,7 @@ func Run(ctx context.Context, opts Options, name string, args ...string) ([]byte
 	// 子のプロセスが出力を開いたままでも、待ち続けない
 	cmd.WaitDelay = 2 * time.Second
 
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return out.Bytes(), ctx.Err()
 	}

@@ -163,7 +163,7 @@ func validMethod(s string) bool {
 	return true
 }
 
-// RequestPath は、リクエストのパスを伏せる（クエリ文字列を除き、メールアドレス・UUID・16進数の長い列・数字の並びを伏せる）。
+// RequestPath は、リクエストのパスを伏せる（クエリ文字列を除き、メールアドレス・UUID・トークンらしい長い英数字・16進数の長い列・数字の並びを伏せる）。
 // パスでないもの（プロキシとしての http://… など）は <url>。
 func RequestPath(target string) string {
 	if i := strings.IndexAny(target, "?#"); i >= 0 {
@@ -181,10 +181,25 @@ func RequestPath(target string) string {
 	target = strings.ToValidUTF8(target, "?")
 	target = maskEmail(target)
 	target = maskUUID(target)
+	target = maskToken(target)
 	target = maskHex(target)
 	target = maskNumbers(target)
 
 	return target
+}
+
+const minTokenPart = 8
+
+func maskToken(s string) string {
+	return reToken.ReplaceAllStringFunc(s, func(m string) string {
+		for _, part := range strings.FieldsFunc(m, func(r rune) bool { return r == '-' || r == '_' }) {
+			if len(part) >= minTokenPart && strings.ContainsAny(part, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") &&
+				strings.ContainsAny(part, "abcdefghijklmnopqrstuvwxyz") && strings.ContainsAny(part, "0123456789") {
+				return "<str>"
+			}
+		}
+		return m
+	})
 }
 
 // ---- エラーログなど ----
@@ -308,7 +323,7 @@ var (
 	reDoubleQuoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 	reRequestLine  = regexp.MustCompile(`^([A-Z]{3,16}) (\S+)(?: HTTP/[\d.]+)?$`)
 	reURL          = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>,]+`)
-	reEmail        = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+	reEmail        = regexp.MustCompile(`[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
 	reQuery        = regexp.MustCompile(`\?[^\s"'<>]+`)
 	reSecret       = regexp.MustCompile(`(?i)\b(password|passwd|pwd|pass|token|secret|api_?key|apikey|auth|session|sid|key)=[^\s&;,]+`)
 	reCommand      = regexp.MustCompile(`\b(COMMAND=|CMD \().*$`)
@@ -318,6 +333,7 @@ var (
 	reForUser      = regexp.MustCompile(`\b((?:Failed|Accepted) \S+ for) [^\s]+ from\b`)
 	reSudoUser     = regexp.MustCompile(`^(sudo(?:\[\d+\])?: +)\S+ :`)
 	reUserKV       = regexp.MustCompile(`\b(logname|ruser|user|USER|PWD|name|home)=[^\s;,]*`)
+	reToken        = regexp.MustCompile(`[A-Za-z0-9_-]{20,}`)
 	reUUID         = regexp.MustCompile(`[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}`)
 	reMAC          = regexp.MustCompile(`[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5,}`)
 	reIPv6         = regexp.MustCompile(`[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*`)
@@ -448,7 +464,7 @@ func maskSingleQuoted(s string) string {
 }
 
 func maskEmail(s string) string {
-	if !strings.ContainsRune(s, '@') {
+	if !strings.ContainsRune(s, '@') && !strings.Contains(s, "%40") {
 		return s
 	}
 

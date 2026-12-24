@@ -34,6 +34,13 @@ func TestParseDefaultsAndErrors(t *testing.T) {
 	}
 }
 
+func TestParseIntervalLimit(t *testing.T) {
+	cfg, err := Parse(strings.NewReader("API_URL=https://example.com\nTOKEN=t\nINTERVAL_SECONDS=9223372036854775807\n"))
+	if err != nil || cfg.Interval != 24*time.Hour {
+		t.Fatalf("unexpected: %+v %v", cfg, err)
+	}
+}
+
 func TestParseIgnoresInstallerKeys(t *testing.T) {
 	// 導入スクリプトが書く READ_LOGS は、エージェントでは使わない（入れ直しのときに読む）
 	cfg, err := Parse(strings.NewReader("API_URL=http://localhost:8000\nTOKEN=wpa_x\nALLOW_INSECURE_HTTP=true\nREAD_LOGS=true\n"))

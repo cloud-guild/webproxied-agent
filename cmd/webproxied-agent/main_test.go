@@ -99,3 +99,13 @@ func TestShort(t *testing.T) {
 		t.Fatalf("長い値を切らない: %q", got)
 	}
 }
+
+func TestNextInterval(t *testing.T) {
+	for seconds, want := range map[int]time.Duration{
+		-1: time.Minute, 0: time.Minute, 29: time.Minute, 30: 30 * time.Second, 300: 5 * time.Minute, 10_000_000_000: 24 * time.Hour,
+	} {
+		if got := nextInterval(time.Minute, seconds); got != want {
+			t.Errorf("%d: %s（期待 %s）", seconds, got, want)
+		}
+	}
+}

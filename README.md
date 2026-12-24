@@ -75,7 +75,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 
 - WebProxied 自身の診断・監視のアクセスは、ログの件数にも、多いリクエスト・伏せた型にも数えません（結果が歪まないように）。
   - 除く条件（IPアドレス・CIDR と、User-Agent）は、WebProxied から受け取ります。
-  - アクセスログ：行のクライアントのIPアドレス（先頭のフィールド。先頭に応答の時間などを足した形式では、日時の前の `<IP> <ident> <user>` の並び）が条件のどれかに当てはまり、かつ User-Agent が条件のどれかを含む（大文字・小文字は区別しない）行だけを除きます。どちらか一方だけでは除きません。User-Agent を記録しない形式（common）のログでは、除きません。
+  - アクセスログ：行のクライアントのIPアドレス（先頭のフィールド。先頭に応答の時間などを足した形式では、日時の前の `<IP> <ident> <user>` の並び。`<IP> -` の形が並ぶときは、そのすべて）が条件のどれかに当てはまり、かつ User-Agent が条件のどれかを含む（大文字・小文字は区別しない）行だけを除きます。どちらか一方だけでは除きません。User-Agent を記録しない形式（common）のログでは、除きません。
   - nginx・Apache のエラーログ：行のクライアントのIPアドレス（nginx の `client: 1.2.3.4,`、Apache の `[client 1.2.3.4:5678]`）が条件のどれかに当てはまる行を除きます（エラーログには User-Agent が残らないため）。1つの行に client が複数あるときは、すべてが当てはまるときだけ除きます。
   - PHP・php-fpm・MariaDB・システム・認証のログは、今までどおり数えます。
 
@@ -126,7 +126,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 テスト：
 
 ```sh
-docker run --rm -v "$PWD":/src -w /src golang:1.24-bookworm go test ./...
+docker run --rm -v "$PWD":/src -w /src golang:1.27.5-bookworm go test ./...
 ```
 
 リリース：

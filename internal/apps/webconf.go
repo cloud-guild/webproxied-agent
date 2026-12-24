@@ -507,8 +507,8 @@ func (r *apacheReader) read() []webRoot {
 // envLogDir は、Debian・Ubuntu の envvars の APACHE_LOG_DIR（無ければ /var/log/apache2）。
 func (r *apacheReader) envLogDir(serverRoot string) string {
 	dir := "/var/log/apache2"
-	data, err := os.ReadFile(r.fsys.sys(serverRoot + "/envvars"))
-	if err != nil || len(data) > maxConfigSize {
+	data, ok := r.files.read(serverRoot + "/envvars")
+	if !ok {
 		return dir
 	}
 	for _, line := range strings.Split(string(data), "\n") {
@@ -568,9 +568,16 @@ func (r *apacheReader) file(p string, depth int) {
 		}
 		line := strings.TrimSpace(strings.TrimRight(lines[i], "\r"))
 		// 行の終わりの \ は、次の行に続く
-		for strings.HasSuffix(line, "\\") && i+1 < len(lines) {
-			i++
-			line = strings.TrimSuffix(line, "\\") + " " + strings.TrimSpace(strings.TrimRight(lines[i], "\r"))
+		if strings.HasSuffix(line, "\\") {
+			var joined strings.Builder
+			for strings.HasSuffix(line, "\\") && i+1 < len(lines) {
+				i++
+				joined.WriteString(strings.TrimSuffix(line, "\\"))
+				joined.WriteByte(' ')
+				line = strings.TrimSpace(strings.TrimRight(lines[i], "\r"))
+			}
+			joined.WriteString(line)
+			line = joined.String()
 		}
 		if line == "" || line[0] == '#' {
 			continue

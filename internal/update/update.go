@@ -234,7 +234,11 @@ func Apply(ctx context.Context, client *http.Client, current string) (bool, erro
 		return false, errors.New("実行ファイルのSHA-256が、checksums.txtと一致しません")
 	}
 
-	return true, replace(binary, manifest.Version, current)
+	if err := replace(binary, manifest.Version, current); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // allowedHosts は、ダウンロードしてよいホスト（https だけ。転送先も含む）。
@@ -293,6 +297,7 @@ func replace(binary []byte, want, current string) error {
 
 	next := self + ".new"
 	os.Remove(next)
+	defer os.Remove(next)
 	if err := os.WriteFile(next, binary, 0o755); err != nil {
 		return err
 	}
@@ -302,21 +307,27 @@ func replace(binary []byte, want, current string) error {
 
 	out, err := exec.CommandContext(ctx, next, "version").Output()
 	if err != nil || strings.TrimSpace(string(out)) != want {
-		os.Remove(next)
 		return fmt.Errorf("新しい版を起動できない、または版が一致しません（置き換えません）: %q %v", strings.TrimSpace(string(out)), err)
 	}
 
 	os.Remove(self + ".old")
 	if err := os.Link(self, self+".old"); err != nil {
-		os.Remove(next)
 		return fmt.Errorf("元に戻すための控えを作れませんでした（置き換えません）: %w", err)
 	}
 
-	if err := os.WriteFile(self+".update-pending", []byte("0"), 0o644); err != nil {
+	pending := self + ".update-pending"
+	if err := os.WriteFile(pending, []byte("0"), 0o644); err != nil {
+		os.Remove(pending)
+		os.Remove(self + ".old")
+		return err
+	}
+	if err := os.Rename(next, self); err != nil {
+		os.Remove(pending)
+		os.Remove(self + ".old")
 		return err
 	}
 
-	return os.Rename(next, self)
+	return nil
 }
 
 func executable() (string, error) {

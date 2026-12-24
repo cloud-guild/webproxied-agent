@@ -83,7 +83,7 @@ func (e *logExclude) match(line []byte) bool {
 	}
 
 	ip, ok := clientIP(line)
-	if !ok || !e.contains(ip) {
+	if !ok || !e.contains(ip) || !e.containsAll(dashAddrs(line)) {
 		return false
 	}
 
@@ -110,6 +110,16 @@ func (e *logExclude) contains(ip netip.Addr) bool {
 	}
 
 	return false
+}
+
+func (e *logExclude) containsAll(ips []netip.Addr) bool {
+	for _, ip := range ips {
+		if !e.contains(ip) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // matchError は、nginx・Apache のエラーログの行を除くか。行のクライアントのIPアドレス
@@ -182,7 +192,8 @@ func errorClientIP(s []byte, apache bool) (netip.Addr, bool) {
 
 // clientIP は、combined（common）形式の行から、クライアントのIPアドレスを読む。
 // 先頭のフィールドが IP アドレスなら、それを使う。そうでなければ（log_format の先頭に、応答の時間などを足した形）、
-// 日時の前の「<IP> <ident> <user> [」の並びから読む。
+// 日時の前の「<IP> <ident> <user> [」の並びから読む。user は、リクエストの送り手が決められる（Basic 認証のユーザー名）ため、
+// 「<IP> - 」の形が並ぶときは、最初のものを使う。
 //
 //	0.053 0.051 - 35.79.105.81 - user [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "curl/8.0"
 func clientIP(line []byte) (netip.Addr, bool) {
@@ -201,6 +212,9 @@ func clientIP(line []byte) (netip.Addr, bool) {
 	if open < 1 || line[open-1] != ' ' {
 		return netip.Addr{}, false
 	}
+	if addrs := dashAddrs(line); len(addrs) > 0 {
+		return addrs[0], true
+	}
 
 	// [ の前の、user・ident を飛ばした、その前のフィールド
 	rest := line[:open-1]
@@ -214,6 +228,29 @@ func clientIP(line []byte) (netip.Addr, bool) {
 	start := bytes.LastIndexByte(rest, ' ') + 1
 
 	return parseClientIP(rest[start:])
+}
+
+func dashAddrs(line []byte) []netip.Addr {
+	end := bytes.Index(line, []byte(`] "`))
+	if end < 0 {
+		return nil
+	}
+	s := line[:end]
+	if open := bytes.LastIndexByte(s, '['); open >= 0 {
+		s = s[:open]
+	}
+
+	var addrs []netip.Addr
+	for {
+		i := bytes.Index(s, []byte(" - "))
+		if i < 0 {
+			return addrs
+		}
+		if addr, ok := parseClientIP(s[bytes.LastIndexByte(s[:i], ' ')+1 : i]); ok {
+			addrs = append(addrs, addr)
+		}
+		s = s[i+2:]
+	}
 }
 
 // parseClientIP は、フィールドを IP アドレスとして読む（ゾーンを除き、IPv6 の形の IPv4 は IPv4 にする）。

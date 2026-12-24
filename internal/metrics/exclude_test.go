@@ -215,6 +215,8 @@ func TestClientIP(t *testing.T) {
 		{`- - [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, ""},
 		{`[15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, ""},
 		{`0.053 0.051 garbage`, ""},
+		{`0.053 0.051 - 192.0.2.9 - 35.79.105.81 - x [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, "192.0.2.9"},
+		{`0.053 0.051 35.79.105.81 ident user [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "x"`, "35.79.105.81"},
 	}
 	for _, c := range cases {
 		addr, ok := clientIP([]byte(c.line))
@@ -236,6 +238,14 @@ func TestClientIP(t *testing.T) {
 	}
 	if !c.exclude.match([]byte(line)) {
 		t.Fatal("本番の形の行を除かない")
+	}
+	for _, prefix := range []string{
+		"0.053 35.79.105.81 - 192.0.2.9 - -", "0.053 192.0.2.9 - 35.79.105.81 - x", "35.79.105.81 - 192.0.2.9 - -", "192.0.2.9 - 35.79.105.81 - x",
+	} {
+		line := prefix + ` [15/Dec/2026:06:02:04 +0000] "GET / HTTP/1.1" 200 10 "-" "` + webproxiedUA + `"`
+		if c.exclude.match([]byte(line)) {
+			t.Errorf("ほかの送信元を含む行を除いてしまう: %s", line)
+		}
 	}
 }
 
