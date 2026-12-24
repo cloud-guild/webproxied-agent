@@ -5,7 +5,6 @@ package metrics
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -303,8 +302,6 @@ func JournalReadable(root string) error {
 
 	return fs.ErrPermission
 }
-
-var errJournalOutput = errors.New("journalctl の出力を読めませんでした")
 
 // start は、今の末尾から読み始める（指定する前の記録は数えない）。
 func (j *journal) start(l *logFile) error {
