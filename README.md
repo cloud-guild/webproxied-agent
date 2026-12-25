@@ -43,7 +43,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 - ファイルの中身そのもの（`.env`・`wp-config.php` など）は送りません。ライブラリは、ロックファイルなどから名前と版だけを読みます。
 - WordPress では、本体の版（`wp-includes/version.php`）、プラグイン（`wp-content/plugins` の主ファイルの見出し）、mu-plugins（`wp-content/mu-plugins` の直下の `.php`）、テーマ（`style.css`）の名前と版を読みます。あわせて、3つのディレクトリそれぞれについて、読めたか・無いか・読めないものがあったかと、読めた数を送ります。主ファイルの無いプラグインのディレクトリ（消し残しなど）は、その数だけを送ります。
 - アプリケーションのディレクトリの候補は、Web サーバーの設定ファイル（nginx の `/etc/nginx/nginx.conf`、Apache の `/etc/apache2/apache2.conf`・`/etc/httpd/conf/httpd.conf` と、そこから include するもの）の公開ディレクトリ・ドメイン名と、よくある場所（`/var/www`・`/srv`・`/usr/share/nginx/html`・`/home/*/public_html`・`/home/*/www`）のディレクトリの名前だけを読んで探します。目印（WordPress の本体の `wp-includes`・`composer.lock`・`package-lock.json` など）があるかと、読めるかだけを確かめ、設定ファイル・ファイルの中身は送りません。root で実行するコマンド（`nginx -T` など）は使わず、読めない設定は飛ばします。探す時間は10秒まで、候補は50件までです。画面で「加える」を押すと、そのディレクトリのライブラリを読みます。
-- ログは、行を数えるのと、伏せた型・上位の一覧（下）を作るだけで、ログの本文は送りません。IPアドレス・User-Agent は、アクセスログの、件数の多い送信元IPアドレス・User-Agent の上位（件数つき）だけを送ります。読むのは `/var/log` の下のログと、journald（rsyslog の無い OS のシステムのログ）だけです。数えるもの：
+- ログは、行を数えるのと、伏せた型・上位の一覧（下）を作るだけで、ログの本文は送りません。IPアドレス・User-Agent は、アクセスログの、件数の多い送信元IPアドレス・User-Agent の上位（件数つき）と、上位のIPアドレスごとの多いパス・User-Agent だけを送ります。読むのは `/var/log` の下のログと、journald（rsyslog の無い OS のシステムのログ）だけです。数えるもの：
 
   | ログ | 数えるもの |
   |---|---|
@@ -57,7 +57,7 @@ curl -fsSL https://webproxied.com/agent/install.sh | sudo sh -s -- --uninstall
 
 - AIログ分析のため、送るたびに、そのあいだに多かったものを20件まで、件数と合わせて送ります。
   - アクセスログ：メソッド・パス・状態のコードの区分（2xx〜5xx）ごとの件数。パスは、クエリ文字列を除き、数字の並び・UUID・16進数の長い列・メールアドレスを伏せます。
-  - アクセスログ：件数の多い送信元IPアドレス（件数と、4xx・5xx の件数つき）と、User-Agent（件数つき）。User-Agent は、制御文字を除いて300文字で切り、記録が `-`・空なら `-` として数えます。User-Agent を記録しない形式（common）では、User-Agent は送りません。
+  - アクセスログ：件数の多い送信元IPアドレス（件数と、4xx・5xx の件数つき）と、User-Agent（件数つき）。送信元IPアドレスには、そのアドレスからの多いリクエスト（メソッド・伏せたパス・状態のコードの区分。最大5件）と、多い User-Agent（最大3件）を付けます。どのアドレスが、どのパスへ、どの User-Agent でアクセスしたかが分かります。内訳の合計が約1MBを超えたら、超えた分のアドレスは内訳を空にして送ります。User-Agent は、制御文字を除いて300文字で切り、記録が `-`・空なら `-` として数えます。User-Agent を記録しない形式（common）では、User-Agent は送りません。
   - そのほかのログ：日時・プロセスの番号などの前置きを除いた行を、伏せた型にしたものと、重大度ごとの件数。型は500文字までです。
   - 型では、次の値を記号に置き換えます。
 

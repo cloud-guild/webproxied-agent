@@ -144,8 +144,7 @@ func (l *logFile) countLine(line []byte) {
 		case status >= 500 && status <= 599:
 			l.counts[access5xx]++
 		}
-		l.countRequest(line, status)
-		l.countClient(line, status)
+		l.countClient(line, status, l.countRequest(line, status))
 		return
 	case l.software == "php":
 		l.countPHP(line)
