@@ -86,7 +86,7 @@ func TestLogs(t *testing.T) {
 	want := []Log{
 		{Path: access, Kind: "access", WindowStart: start, WindowSeconds: 60, Readable: true, Counts: AccessCounts{Total: 4, Status4xx: 2, Status5xx: 1},
 			TopRequests:   &[]Request{{"GET", "/", "4xx", 2}, {"GET", "/", "2xx", 1}, {"GET", "/", "5xx", 1}},
-			TopClients:    &[]Client{{"10.0.0.1", 4, 2, 1}},
+			TopClients:    &[]Client{{"10.0.0.1", 4, 2, 1, []Request{{"GET", "/", "4xx", 2}, {"GET", "/", "2xx", 1}, {"GET", "/", "5xx", 1}}, []UserAgent{{"test", 4}}}},
 			TopUserAgents: &[]UserAgent{{"test", 4}}},
 		{Path: errorLog, Kind: "error", WindowStart: start, WindowSeconds: 60, Readable: true,
 			Counts: ErrorCounts{Emerg: 1, Alert: 1, Crit: 1, Error: 2, Warn: 1, UpstreamTimeout: 1, UpstreamFailed: 1, TooManyOpenFiles: 1},

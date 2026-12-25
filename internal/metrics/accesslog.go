@@ -228,6 +228,7 @@ func (a *accessLogs) list(now time.Time) []Log {
 		}
 		return out[i].Kind < out[j].Kind
 	})
+	limitClientDetails(out, maxClientDetailBytes)
 
 	return out
 }
@@ -244,7 +245,7 @@ func (a *accessLogs) commit() {
 	a.total, a.s5xx = 0, 0
 	for _, f := range a.files {
 		f.windowStart, f.counts, f.perIP, f.patterns, f.requests = a.lastCollect, [numCounts]uint64{}, nil, nil, nil
-		f.clients, f.userAgents = nil, nil
+		f.clients, f.userAgents = clientCounter{}, nil
 	}
 }
 

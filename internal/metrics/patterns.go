@@ -5,7 +5,7 @@ package metrics
 // 型は、日時・IPアドレス・メールアドレス・URL・クエリ文字列・UUID・16進数の長い列・数字の並び・引用符の中の値・ユーザー名・
 // パスワードなどの値を、<time>・<ip>・<email>・<url>・<query>・<uuid>・<hex>・<n>・<str>・<user>・<host>・<mac> に置き換えたもの。
 // アクセスログは、型の代わりに、メソッド・パス（クエリ文字列を除き、数字の並びなどを伏せる）・状態のコードの区分ごとに数える。
-// IPアドレス・User-Agent は送らない。
+// IPアドレス・User-Agent は、アクセスログの上位だけを送る（clients.go）。
 
 import (
 	"bytes"
@@ -50,9 +50,9 @@ type Request struct {
 // counter は、型（またはリクエスト）ごとの件数。種類が上限を超えたら、1回だけのものを捨てて空ける。
 type counter map[string]uint64
 
-func (c counter) add(key []byte) {
-	if _, ok := c[string(key)]; ok {
-		c[string(key)]++
+func (c counter) add(key string) {
+	if _, ok := c[key]; ok {
+		c[key]++
 		return
 	}
 	if len(c) >= maxPatternKeys {
@@ -65,7 +65,16 @@ func (c counter) add(key []byte) {
 			return
 		}
 	}
-	c[string(key)] = 1
+	c[key] = 1
+}
+
+func (c counter) halve() int {
+	keys := c.top(len(c))
+	dropped := keys[len(keys)/2:]
+	for _, k := range dropped {
+		delete(c, k)
+	}
+	return len(dropped)
 }
 
 // top は、多いものから n 件（同じ件数なら、キーの順）。
@@ -101,32 +110,33 @@ func (l *logFile) patternsJSON() *[]Pattern {
 
 // requestsJSON は、送るリクエスト（多いものから最大20件。数えていなくても空の配列）。
 func (l *logFile) requestsJSON() *[]Request {
-	out := []Request{}
-	for _, key := range l.requests.top(maxPatterns) {
-		parts := strings.SplitN(key, "\x00", 3)
-		out = append(out, Request{Method: parts[0], Path: parts[1], StatusClass: parts[2], Count: l.requests[key]})
-	}
-
+	out := l.requests.requests(maxPatterns)
 	return &out
+}
+
+func (c counter) requests(n int) []Request {
+	out := []Request{}
+	for _, key := range c.top(n) {
+		parts := strings.SplitN(key, "\x00", 3)
+		out = append(out, Request{Method: parts[0], Path: parts[1], StatusClass: parts[2], Count: c[key]})
+	}
+	return out
 }
 
 // ---- アクセスログ ----
 
-// countRequest は、アクセスログの1行の、メソッド・パス・状態のコードの区分を数える（2xx〜5xx だけ）。
-func (l *logFile) countRequest(line []byte, status int) {
+// countRequest は、アクセスログの1行の、メソッド・パス・状態のコードの区分を数え、数えたキーを返す（2xx〜5xx だけ。ほかは空）。
+func (l *logFile) countRequest(line []byte, status int) string {
 	if status < 200 || status > 599 {
-		return
+		return ""
 	}
 	method, path := parseRequest(line)
 	if l.requests == nil {
 		l.requests = counter{}
 	}
-	key := make([]byte, 0, len(method)+len(path)+6)
-	key = append(key, method...)
-	key = append(key, 0)
-	key = append(key, path...)
-	key = append(key, 0, byte('0'+status/100), 'x', 'x')
+	key := method + "\x00" + path + "\x00" + string(rune('0'+status/100)) + "xx"
 	l.requests.add(key)
+	return key
 }
 
 // parseRequest は、combined（common）形式の行の、リクエストの行（"GET /path?q HTTP/1.1"）から、メソッドと、伏せたパスを読む。
@@ -221,11 +231,7 @@ func (l *logFile) countPattern(line []byte) {
 	if l.patterns == nil {
 		l.patterns = counter{}
 	}
-	key := make([]byte, 0, len(level)+1+len(template))
-	key = append(key, level...)
-	key = append(key, 0)
-	key = append(key, template...)
-	l.patterns.add(key)
+	l.patterns.add(level + "\x00" + template)
 }
 
 var (

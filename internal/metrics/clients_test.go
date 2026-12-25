@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"fmt"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -56,10 +58,10 @@ func TestTopClients(t *testing.T) {
 	}
 
 	wantClients := []Client{
-		{"203.0.113.5", 3, 2, 1},
-		{"192.0.2.9", 1, 0, 0},
-		{"198.51.100.7", 1, 0, 0},
-		{"2001:db8::1", 1, 0, 0},
+		{"203.0.113.5", 3, 2, 1, []Request{{"GET", "/", "5xx", 1}, {"GET", "/.env", "4xx", 1}, {"GET", "/.git/HEAD", "4xx", 1}}, []UserAgent{{"Scanner/1.0", 3}}},
+		{"192.0.2.9", 1, 0, 0, []Request{{"GET", "/", "2xx", 1}}, []UserAgent{{"Mozilla/5.0", 1}}},
+		{"198.51.100.7", 1, 0, 0, []Request{{"GET", "/", "2xx", 1}}, []UserAgent{{"-", 1}}},
+		{"2001:db8::1", 1, 0, 0, []Request{{"GET", "/", "2xx", 1}}, []UserAgent{{"-", 1}}},
 	}
 	if got := *byPath[access].TopClients; !reflect.DeepEqual(got, wantClients) {
 		t.Fatalf("top_clients: %+v", got)
@@ -69,7 +71,7 @@ func TestTopClients(t *testing.T) {
 		t.Fatalf("top_user_agents: %+v", got)
 	}
 
-	if got := *byPath[common].TopClients; !reflect.DeepEqual(got, []Client{{"192.0.2.1", 1, 0, 0}}) {
+	if got := *byPath[common].TopClients; !reflect.DeepEqual(got, []Client{{"192.0.2.1", 1, 0, 0, []Request{{"GET", "/", "2xx", 1}}, []UserAgent{}}}) {
 		t.Fatalf("common の top_clients: %+v", got)
 	}
 	if got := *byPath[common].TopUserAgents; len(got) != 0 {
@@ -104,10 +106,134 @@ func TestTopClientsLimit(t *testing.T) {
 
 	l := c.Collect(t.Context()).Logs[0]
 	clients, agents := *l.TopClients, *l.TopUserAgents
-	if len(clients) != maxPatterns || clients[0] != (Client{"10.0.0.29", 30, 0, 0}) || clients[maxPatterns-1].Count != 11 {
+	if len(clients) != maxPatterns || clients[0].IP != "10.0.0.29" || clients[0].Count != 30 || clients[maxPatterns-1].Count != 11 {
 		t.Fatalf("top_clients: %+v", clients)
 	}
 	if len(agents) != maxPatterns || agents[0] != (UserAgent{"UA-29", 30}) {
 		t.Fatalf("top_user_agents: %+v", agents)
+	}
+}
+
+func TestClientDetails(t *testing.T) {
+	l := &logFile{kind: LogKindAccess}
+	for i := range 8 {
+		for range i + 1 {
+			l.countLine([]byte(accessLine("203.0.113.5", "/p"+string(rune('a'+i))+"?token=x", 404, "UA-"+strconv.Itoa(i))))
+		}
+	}
+	l.countLine([]byte(accessLine("203.0.113.5", "/ws", 101, "UA-7")))
+	l.countLine([]byte(accessLine("198.51.100.7", "http://example.com/x", 200, strings.Repeat("a", 400))))
+	l.countLine([]byte(`198.51.100.7 - - [15/Dec/2026:10:00:00 +0900] "\x16\x03" 400 0 "-" "-"`))
+
+	want := []Client{
+		{"203.0.113.5", 37, 36, 0,
+			[]Request{{"GET", "/ph", "4xx", 8}, {"GET", "/pg", "4xx", 7}, {"GET", "/pf", "4xx", 6}, {"GET", "/pe", "4xx", 5}, {"GET", "/pd", "4xx", 4}},
+			[]UserAgent{{"UA-7", 9}, {"UA-6", 7}, {"UA-5", 6}}},
+		{"198.51.100.7", 2, 1, 0,
+			[]Request{{"-", "-", "4xx", 1}, {"GET", "<url>", "2xx", 1}},
+			[]UserAgent{{"-", 1}, {strings.Repeat("a", 300), 1}}},
+	}
+	if got := *l.clientsJSON(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+func checkClientKeys(t *testing.T, c *clientCounter) {
+	t.Helper()
+	for kind, limit := range maxDetailKeys {
+		sum := 0
+		for _, n := range c.byIP {
+			sum += len(n.details[kind])
+		}
+		if sum != c.keys[kind] || sum > limit {
+			t.Fatalf("kind %d: %d keys, counted %d, limit %d", kind, sum, c.keys[kind], limit)
+		}
+	}
+	if len(c.byIP) > maxPatternKeys {
+		t.Fatalf("%d clients", len(c.byIP))
+	}
+}
+
+func TestClientDetailLimits(t *testing.T) {
+	var c clientCounter
+	small := netip.MustParseAddr("192.0.2.1")
+	c.add(small, 404, "GET\x00/small\x004xx", "small-agent")
+	c.add(small, 404, "GET\x00/small\x004xx", "small-agent")
+	for i := range 2000 {
+		for j := range 40 {
+			ip := netip.AddrFrom4([4]byte{10, 0, 0, byte(j)})
+			key := fmt.Sprintf("%d-%d", j, i)
+			if i%20 == 0 {
+				key = "frequent"
+			}
+			c.add(ip, 404, "GET\x00/"+key+"\x004xx", key)
+		}
+		if i%200 == 0 {
+			checkClientKeys(t, &c)
+		}
+	}
+	checkClientKeys(t, &c)
+
+	l := &logFile{clients: c}
+	clients := *l.clientsJSON()
+	for _, client := range clients {
+		if client.Count != 2000 || client.Status4xx != 2000 {
+			t.Fatalf("%+v", client)
+		}
+	}
+	if n := c.byIP[small]; n.details[detailRequests]["GET\x00/small\x004xx"] != 2 || n.details[detailUserAgents]["small-agent"] != 2 {
+		t.Fatalf("件数の少ないIPの内訳: %+v", n)
+	}
+	for ip, n := range c.byIP {
+		if ip != small && n.details[detailRequests].top(1)[0] != "GET\x00/frequent\x004xx" {
+			t.Fatalf("%s: %v", ip, n.details[detailRequests].top(3))
+		}
+	}
+}
+
+func TestClientsLateArrival(t *testing.T) {
+	var c clientCounter
+	for i := range maxPatternKeys {
+		ip := netip.AddrFrom4([4]byte{10, 1, byte(i / 256), byte(i)})
+		c.add(ip, 200, "GET\x00/\x002xx", "b")
+		c.add(ip, 200, "GET\x00/\x002xx", "b")
+	}
+	late := netip.MustParseAddr("203.0.113.5")
+	for range 100 {
+		c.add(late, 404, "GET\x00/.env\x004xx", "Scanner")
+	}
+	checkClientKeys(t, &c)
+	l := &logFile{clients: c}
+	if got := (*l.clientsJSON())[0]; got.IP != "203.0.113.5" || got.Count != 100 || len(got.Paths) != 1 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestLimitClientDetails(t *testing.T) {
+	client := func(ip string) Client {
+		return Client{ip, 1, 0, 0, []Request{{"GET", "/", "2xx", 1}}, []UserAgent{{"a", 1}}}
+	}
+	first, second := []Client{client("192.0.2.1"), client("192.0.2.2")}, []Client{client("192.0.2.3")}
+	size := len(mustJSON(t, first[0]))
+	limitClientDetails([]Log{{TopClients: &first}, {}, {TopClients: &second}}, 2*size)
+	if len(first[0].Paths) != 1 || len(second[0].UserAgents) != 1 {
+		t.Fatalf("上位の内訳が無い: %+v %+v", first, second)
+	}
+	if got := mustJSON(t, first[1]); got != `{"ip":"192.0.2.2","count":1,"status_4xx":0,"status_5xx":0,"paths":[],"user_agents":[]}` {
+		t.Fatal(got)
+	}
+}
+
+func BenchmarkCountAccessLine(b *testing.B) {
+	lines := make([][]byte, 200000)
+	for i := range lines {
+		lines[i] = []byte(accessLine(fmt.Sprintf("10.%d.%d.%d", i%7, i%11, i%200), fmt.Sprintf("/%c%c%c/x", 'a'+i%26, 'a'+i/26%26, 'a'+i/676%26), 404, fmt.Sprintf("UA-%d", i%5000)))
+	}
+	l := &logFile{kind: LogKindAccess}
+	i := 0
+	b.ReportAllocs()
+	for b.Loop() {
+		l.countLine(lines[i%len(lines)])
+		i++
 	}
 }

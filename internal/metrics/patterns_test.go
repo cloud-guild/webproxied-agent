@@ -188,10 +188,10 @@ func TestPatternsLimit(t *testing.T) {
 
 	c := counter{}
 	for i := range maxPatternKeys {
-		c.add([]byte(fmt.Sprint(i)))
+		c.add(fmt.Sprint(i))
 	}
-	c.add([]byte("0"))
-	c.add([]byte("new"))
+	c.add("0")
+	c.add("new")
 	if len(c) != 2 || c["0"] != 2 || c["new"] != 1 {
 		t.Fatalf("got %d %v", len(c), c["0"])
 	}
