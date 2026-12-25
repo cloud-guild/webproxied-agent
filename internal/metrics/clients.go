@@ -3,6 +3,7 @@ package metrics
 import (
 	"encoding/json"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -10,12 +11,11 @@ import (
 )
 
 const (
-	maxUserAgentRunes      = 300
-	maxClientRequests      = 5
-	maxClientUserAgents    = 3
-	maxClientRequestKeys   = 5000
-	maxClientUserAgentKeys = 2000
-	maxClientDetailBytes   = 1 << 20
+	maxUserAgentRunes    = 300
+	maxClients           = 10000
+	maxClientRequests    = 5
+	maxClientUserAgents  = 3
+	maxClientDetailBytes = 1 << 20
 )
 
 type Client struct {
@@ -38,7 +38,10 @@ const (
 	numDetails
 )
 
-var maxDetailKeys = [numDetails]int{maxClientRequestKeys, maxClientUserAgentKeys}
+var (
+	maxDetailKeys      = [numDetails]int{10000, 2000}
+	maxDetailKeysPerIP = [numDetails]int{250, 50}
+)
 
 type clientCounts struct {
 	total, s4xx, s5xx uint64
@@ -59,7 +62,7 @@ type rankedClient struct {
 func (c *clientCounter) add(ip netip.Addr, status int, request, agent string) {
 	n, ok := c.byIP[ip]
 	if !ok {
-		if len(c.byIP) >= maxPatternKeys {
+		if len(c.byIP) >= maxClients {
 			c.halve()
 		}
 		if c.byIP == nil {
@@ -83,30 +86,30 @@ func (c *clientCounter) addDetail(n *clientCounts, kind int, key string) {
 	if key == "" {
 		return
 	}
-	if n.details[kind] == nil {
-		n.details[kind] = counter{}
-	}
-	d := n.details[kind]
-	if _, ok := d[key]; !ok {
-		switch {
-		case len(d) >= maxPatternKeys:
-			c.keys[kind] -= d.halve()
-		case c.keys[kind] >= maxDetailKeys[kind]:
-			c.keys[kind] -= c.largest(kind).halve()
+	if _, ok := n.details[kind][key]; !ok {
+		if len(n.details[kind]) >= maxDetailKeysPerIP[kind] {
+			c.keys[kind] -= n.details[kind].halve()
+		}
+		if c.keys[kind] >= maxDetailKeys[kind] {
+			c.sweep(kind)
+		}
+		if n.details[kind] == nil {
+			n.details[kind] = counter{}
 		}
 		c.keys[kind]++
 	}
-	d[key]++
+	n.details[kind][key]++
 }
 
-func (c *clientCounter) largest(kind int) counter {
-	var found counter
-	for _, n := range c.byIP {
-		if len(n.details[kind]) > len(found) {
-			found = n.details[kind]
+func (c *clientCounter) sweep(kind int) {
+	ranked := c.ranked()
+	for _, r := range slices.Backward(ranked[min(len(ranked), maxPatterns):]) {
+		if c.keys[kind] <= maxDetailKeys[kind]/2 {
+			return
 		}
+		c.keys[kind] -= len(r.details[kind])
+		r.details[kind] = nil
 	}
-	return found
 }
 
 func (c *clientCounter) halve() {
