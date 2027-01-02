@@ -54,11 +54,12 @@ func appServer(t *testing.T, token string, received func(body map[string]json.Ra
 	return srv
 }
 
-func shortenFirstDelay(t *testing.T) {
+func shortenWaits(t *testing.T) {
 	t.Helper()
-	before := maxFirstDelay
+	delay, wait := maxFirstDelay, nextWait
 	maxFirstDelay = time.Millisecond
-	t.Cleanup(func() { maxFirstDelay = before })
+	nextWait = func(*sender) time.Duration { return time.Millisecond }
+	t.Cleanup(func() { maxFirstDelay, nextWait = delay, wait })
 }
 
 func runUntilStopped(t *testing.T, path string) int {
@@ -75,7 +76,7 @@ func runUntilStopped(t *testing.T, path string) int {
 }
 
 func TestRunSendsAndStops(t *testing.T) {
-	shortenFirstDelay(t)
+	shortenWaits(t)
 	var reports atomic.Int32
 	srv := appServer(t, "token-1", func(body map[string]json.RawMessage) {
 		for _, key := range []string{"agent_version", "sent_at", "host", "metrics", "os_update"} {
@@ -92,26 +93,26 @@ func TestRunSendsAndStops(t *testing.T) {
 	if code := runUntilStopped(t, writeConfig(t, srv.URL, "token-1")); code != 0 {
 		t.Fatalf("終了コード %d", code)
 	}
-	if reports.Load() != 1 {
-		t.Fatalf("送信 %d 回", reports.Load())
+	if reports.Load() == 0 {
+		t.Fatal("送信しない")
 	}
 }
 
 func TestRunKeepsGoingAfterFailure(t *testing.T) {
-	shortenFirstDelay(t)
+	shortenWaits(t)
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
-		time.AfterFunc(300*time.Millisecond, func() { syscall.Kill(os.Getpid(), syscall.SIGTERM) })
+		if requests.Add(1) == 3 {
+			syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}
 	}))
 	defer srv.Close()
-	started := time.Now()
 	if code := runUntilStopped(t, writeConfig(t, srv.URL, "token-1")); code != 0 {
 		t.Fatalf("終了コード %d", code)
 	}
-	if requests.Load() != 1 || time.Since(started) < 300*time.Millisecond {
-		t.Fatalf("送信 %d 回・%s で終わった", requests.Load(), time.Since(started))
+	if requests.Load() < 3 {
+		t.Fatalf("失敗の後に送り直さない（送信 %d 回）", requests.Load())
 	}
 }
 

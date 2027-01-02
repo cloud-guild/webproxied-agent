@@ -19,7 +19,10 @@ import (
 	"github.com/cloud-guild/webproxied-agent/internal/update"
 )
 
-var maxFirstDelay = 10 * time.Second
+var (
+	maxFirstDelay = 10 * time.Second
+	nextWait      = (*sender).wait
+)
 
 // run は、決めた間隔で送り続ける（systemdのサービスとして動かす）。
 func run(path string) int {
@@ -73,7 +76,7 @@ func run(path string) int {
 			return 0
 		}
 
-		timer.Reset(s.wait())
+		timer.Reset(nextWait(s))
 	}
 }
 
