@@ -19,6 +19,11 @@ import (
 	"github.com/cloud-guild/webproxied-agent/internal/update"
 )
 
+var (
+	maxFirstDelay = 10 * time.Second
+	nextWait      = (*sender).wait
+)
+
 // run は、決めた間隔で送り続ける（systemdのサービスとして動かす）。
 func run(path string) int {
 	// 更新した版が、続けて送信に失敗していたら、元の版へ戻す
@@ -40,7 +45,7 @@ func run(path string) int {
 	log.Printf("webproxied-agent %s を起動しました（%s へ、%s ごとに送ります）", version, cfg.APIURL, cfg.Interval)
 
 	// 多数のサーバーが同時に送らないよう、最初の送信を少しずらす
-	timer := time.NewTimer(time.Duration(rand.Int64N(int64(10 * time.Second))))
+	timer := time.NewTimer(time.Duration(rand.Int64N(int64(maxFirstDelay))))
 	updates := newUpdateCheck(cfg.AutoUpdate)
 	if !cfg.AutoUpdate {
 		log.Print("設定ファイルで自動更新を止めているため、新しい版を確かめません（WebProxiedの画面で依頼されても、更新しません）")
@@ -71,7 +76,7 @@ func run(path string) int {
 			return 0
 		}
 
-		timer.Reset(s.wait())
+		timer.Reset(nextWait(s))
 	}
 }
 
