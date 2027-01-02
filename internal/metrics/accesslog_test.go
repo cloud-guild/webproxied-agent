@@ -10,13 +10,18 @@ import (
 	"time"
 )
 
+func (a *accessLogs) collect(now time.Time) *AccessLog {
+	a.read(now)
+	return a.accessLog(now)
+}
+
 func TestParseStatus(t *testing.T) {
 	cases := map[string]int{
 		`127.0.0.1 - - [10/Oct/2000:13:55:36 -0700] "GET / HTTP/1.1" 200 2326 "-" "curl/8.0"`:            200,
 		`::1 - bob [10/Oct/2000:13:55:36 +0900] "POST /api HTTP/2.0" 502 0 "https://x/" "Mozilla \"x\""`: 502,
-		`1.2.3.4 - - [10/Oct/2000:13:55:36 +0000] "GET /a\" 500 b HTTP/1.1" 404 10 "-" "-"`:              404,
-		`1.2.3.4 - - [10/Oct/2000:13:55:36 +0000] "\x16\x03\x01" 400 157 "-" "-"`:                        400,
-		`1.2.3.4 - - [10/Oct/2000:13:55:36 +0000] "-" 503 -`:                                             503,
+		`192.0.2.4 - - [10/Oct/2000:13:55:36 +0000] "GET /a\" 500 b HTTP/1.1" 404 10 "-" "-"`:            404,
+		`192.0.2.4 - - [10/Oct/2000:13:55:36 +0000] "\x16\x03\x01" 400 157 "-" "-"`:                      400,
+		`192.0.2.4 - - [10/Oct/2000:13:55:36 +0000] "-" 503 -`:                                           503,
 	}
 	for line, want := range cases {
 		if got, ok := ParseStatus([]byte(line)); !ok || got != want {

@@ -123,7 +123,7 @@ func (e *logExclude) containsAll(ips []netip.Addr) bool {
 }
 
 // matchError は、nginx・Apache のエラーログの行を除くか。行のクライアントのIPアドレス
-// （nginx の「, client: 1.2.3.4,」、Apache の「[client 1.2.3.4:5678]」）が、条件の範囲に当てはまれば除く。
+// （nginx の「, client: 192.0.2.4,」、Apache の「[client 192.0.2.4:5678]」）が、条件の範囲に当てはまれば除く。
 // 本文（パス・リクエストの行）に同じ形の文字列を書き込んで、ほかの行を除かせられないよう、
 // 行の中のすべての client が読めて、すべて当てはまるときだけ除く。
 func (e *logExclude) matchError(line []byte) bool {
@@ -152,7 +152,7 @@ func (e *logExclude) matchError(line []byte) bool {
 }
 
 // errorClientIP は、エラーログの client の後ろの値から、IPアドレスを読む。
-// nginx は「1.2.3.4,」（行の終わりのこともある）、Apache は「1.2.3.4:5678]」「[2001:db8::1]:5678]」「1.2.3.4]」。
+// nginx は「192.0.2.4,」（行の終わりのこともある）、Apache は「192.0.2.4:5678]」「[2001:db8::1]:5678]」「192.0.2.4]」。
 func errorClientIP(s []byte, apache bool) (netip.Addr, bool) {
 	end := bytes.IndexByte(s, ',')
 	if apache {

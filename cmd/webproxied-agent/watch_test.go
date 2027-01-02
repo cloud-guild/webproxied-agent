@@ -48,7 +48,7 @@ func TestApplyWatchLogExclude(t *testing.T) {
 	t.Cleanup(func() { metrics.AccessLogDir = old })
 	path := filepath.Join(dir, "access.log")
 	os.WriteFile(path, nil, 0o644)
-	line := `52.1.2.3 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "WebProxied-SiteVerification/1.0"` + "\n"
+	line := `203.0.113.3 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "WebProxied-SiteVerification/1.0"` + "\n"
 	total := func(mc *metrics.Collector) uint64 {
 		f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 		f.WriteString(line)
@@ -61,7 +61,7 @@ func TestApplyWatchLogExclude(t *testing.T) {
 	mc := metrics.New()
 	applyWatch(mc, &client.Response{
 		Logs:       []client.Log{{Path: path, Software: "nginx", Kind: "access", Format: "combined"}},
-		LogExclude: []byte(`{"user_agents": ["webproxied"], "ips": ["52.1.2.0/24"]}`),
+		LogExclude: []byte(`{"user_agents": ["webproxied"], "ips": ["203.0.113.0/24"]}`),
 	})
 	if n := total(mc); n != 0 {
 		t.Fatalf("除く: %d", n)

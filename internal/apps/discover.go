@@ -156,16 +156,10 @@ func (s *state) add(h hit) {
 	}
 }
 
-// Discover は、候補を探す。1件も無いとき・時間切れのときは、空の配列（または途中までの結果）を返す。
-// 前回の探索がまだ終わっていない（応答の無いマウントなど）ときは、探さずに nil を返す
-// （送り先は、配列でない値を「キーが無い」と同じに扱い、前の候補を残す）。
-func (d *Discoverer) Discover(ctx context.Context) []Candidate {
-	apps, _ := d.DiscoverAll(ctx)
-	return apps
-}
-
 // DiscoverAll は、アプリケーションのディレクトリの候補と、ログの候補を探す（Web サーバーの設定は、1回だけ読む）。
-// 前回の探索がまだ終わっていないときは、どちらも nil を返す。
+// 1件も無いとき・時間切れのときは、空の配列（または途中までの結果）を返す。
+// 前回の探索がまだ終わっていない（応答の無いマウントなど）ときは、探さずに、どちらも nil を返す
+// （送り先は、配列でない値を「キーが無い」と同じに扱い、前の候補を残す）。
 func (d *Discoverer) DiscoverAll(ctx context.Context) ([]Candidate, []LogCandidate) {
 	if d.running != nil {
 		select {

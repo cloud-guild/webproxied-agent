@@ -67,6 +67,40 @@ type AuthCounts struct {
 	SudoFailed        uint64 `json:"sudo_failed"`
 }
 
+const (
+	phpFatal = iota
+	phpParse
+	phpWarning
+)
+
+const (
+	fpmMaxChildren = iota
+	fpmError
+	fpmWarning
+)
+
+const slowEntries = 0
+
+const (
+	mariaDBError = iota
+	mariaDBTooManyConnections
+	mariaDBInnoDBCorruption
+	mariaDBCrashRecovery
+)
+
+const (
+	systemIOError = iota
+	systemFSError
+	systemOOM
+	systemSegfault
+	systemUnitFailed
+)
+
+const (
+	authSSHFailed = iota
+	authSudoFailed
+)
+
 // countsJSON は、送る件数（ソフトウェアと種類ごとの形）。
 func (l *logFile) countsJSON() any {
 	c := l.counts
@@ -74,23 +108,25 @@ func (l *logFile) countsJSON() any {
 	case l.kind == LogKindAccess:
 		return AccessCounts{Total: c[accessTotal], Status4xx: c[access4xx], Status5xx: c[access5xx]}
 	case l.software == "php":
-		return PHPErrorCounts{Fatal: c[0], Parse: c[1], Warning: c[2]}
+		return PHPErrorCounts{Fatal: c[phpFatal], Parse: c[phpParse], Warning: c[phpWarning]}
 	case l.software == "php-fpm" && l.kind == LogKindError:
-		return FPMErrorCounts{MaxChildren: c[0], Error: c[1], Warning: c[2]}
+		return FPMErrorCounts{MaxChildren: c[fpmMaxChildren], Error: c[fpmError], Warning: c[fpmWarning]}
 	case l.software == "php-fpm" && l.kind == LogKindSlow:
-		return FPMSlowCounts{SlowRequests: c[0]}
+		return FPMSlowCounts{SlowRequests: c[slowEntries]}
 	case l.software == "mariadb" && l.kind == LogKindError:
-		return MariaDBErrorCounts{Error: c[0], TooManyConnections: c[1], InnoDBCorruption: c[2], CrashRecovery: c[3]}
+		return MariaDBErrorCounts{Error: c[mariaDBError], TooManyConnections: c[mariaDBTooManyConnections],
+			InnoDBCorruption: c[mariaDBInnoDBCorruption], CrashRecovery: c[mariaDBCrashRecovery]}
 	case l.software == "mariadb" && l.kind == LogKindSlow:
-		return MariaDBSlowCounts{SlowQueries: c[0]}
+		return MariaDBSlowCounts{SlowQueries: c[slowEntries]}
 	case l.kind == LogKindSystem:
-		return SystemCounts{IOError: c[0], FSError: c[1], OOM: c[2], Segfault: c[3], UnitFailed: c[4]}
+		return SystemCounts{IOError: c[systemIOError], FSError: c[systemFSError], OOM: c[systemOOM],
+			Segfault: c[systemSegfault], UnitFailed: c[systemUnitFailed]}
 	case l.kind == LogKindAuth:
 		maxPerIP := uint64(0)
 		for _, n := range l.perIP {
 			maxPerIP = max(maxPerIP, n)
 		}
-		return AuthCounts{SSHFailed: c[0], SSHFailedMaxPerIP: maxPerIP, SudoFailed: c[1]}
+		return AuthCounts{SSHFailed: c[authSSHFailed], SSHFailedMaxPerIP: maxPerIP, SudoFailed: c[authSudoFailed]}
 	default:
 		return ErrorCounts{Emerg: c[errEmerg], Alert: c[errAlert], Crit: c[errCrit], Error: c[errError], Warn: c[errWarn],
 			UpstreamTimeout: c[errUpstreamTimeout], UpstreamFailed: c[errUpstreamFailed], TooManyOpenFiles: c[errTooManyOpenFiles]}
@@ -107,11 +143,11 @@ func (l *logFile) countPHP(line []byte) {
 	h := head(line, 160)
 	switch {
 	case bytes.Contains(h, []byte("PHP Fatal error")):
-		l.counts[0]++
+		l.counts[phpFatal]++
 	case bytes.Contains(h, []byte("PHP Parse error")):
-		l.counts[1]++
+		l.counts[phpParse]++
 	case bytes.Contains(h, []byte("PHP Warning")):
-		l.counts[2]++
+		l.counts[phpWarning]++
 	}
 }
 
@@ -124,45 +160,45 @@ func (l *logFile) countFPM(line []byte) {
 	rest := line[i+2:]
 	switch {
 	case bytes.HasPrefix(rest, []byte("ERROR:")), bytes.HasPrefix(rest, []byte("ALERT:")):
-		l.counts[1]++
+		l.counts[fpmError]++
 	case bytes.HasPrefix(rest, []byte("WARNING:")):
-		l.counts[2]++
+		l.counts[fpmWarning]++
 	default:
 		return
 	}
 	if bytes.Contains(rest, []byte("max_children")) {
-		l.counts[0]++
+		l.counts[fpmMaxChildren]++
 	}
 }
 
 // countFPMSlow は、php-fpm の slowlog の、1件の始まりの行（[07-Dec-2026 10:00:00]  [pool www] pid 1234）を数える。
 func (l *logFile) countFPMSlow(line []byte) {
 	if len(line) > 0 && line[0] == '[' && bytes.Contains(head(line, 128), []byte("[pool ")) && bytes.Contains(head(line, 160), []byte("] pid ")) {
-		l.counts[0]++
+		l.counts[slowEntries]++
 	}
 }
 
 // countMariaDB は、MariaDB・MySQL のエラーログ（2026-12-07 10:00:00 0 [ERROR] …、MySQL 8 は 2026-12-07T10:00:00.1Z 0 [ERROR] [MY-…] …）の1行を数える。
 func (l *logFile) countMariaDB(line []byte) {
 	if bytes.Contains(head(line, 64), []byte("[ERROR]")) {
-		l.counts[0]++
+		l.counts[mariaDBError]++
 	}
 	lower := bytes.ToLower(line)
 	if bytes.Contains(lower, []byte("too many connections")) {
-		l.counts[1]++
+		l.counts[mariaDBTooManyConnections]++
 	}
 	if bytes.Contains(lower, []byte("innodb")) && bytes.Contains(lower, []byte("corrupt")) {
-		l.counts[2]++
+		l.counts[mariaDBInnoDBCorruption]++
 	}
 	if bytes.Contains(lower, []byte("starting crash recovery")) {
-		l.counts[3]++
+		l.counts[mariaDBCrashRecovery]++
 	}
 }
 
 // countMariaDBSlow は、スロークエリログの、1件ごとにある行（# User@Host: …）を数える。
 func (l *logFile) countMariaDBSlow(line []byte) {
 	if bytes.HasPrefix(line, []byte("# User@Host:")) {
-		l.counts[0]++
+		l.counts[slowEntries]++
 	}
 }
 
@@ -177,21 +213,21 @@ var (
 // countSystem は、システムのログの1行を数える。
 func (l *logFile) countSystem(line []byte) {
 	if containsAny(line, ioErrors) {
-		l.counts[0]++
+		l.counts[systemIOError]++
 	}
 	if containsAny(line, fsErrors) || (bytes.Contains(line, []byte("XFS (")) && bytes.Contains(line, []byte("Shutting down filesystem"))) {
-		l.counts[1]++
+		l.counts[systemFSError]++
 	}
 	// Out of memory: Killed process …・Memory cgroup out of memory: Killed process …（1回の強制終了に1行）
 	if bytes.Contains(bytes.ToLower(line), []byte("out of memory: kill")) {
-		l.counts[2]++
+		l.counts[systemOOM]++
 	}
 	if bytes.Contains(line, []byte(" segfault at ")) {
-		l.counts[3]++
+		l.counts[systemSegfault]++
 	}
 	// systemd: nginx.service: Failed with result 'exit-code'.
 	if bytes.Contains(line, []byte(": Failed with result '")) {
-		l.counts[4]++
+		l.counts[systemUnitFailed]++
 	}
 }
 
@@ -224,7 +260,7 @@ func (l *logFile) countAuth(line []byte) {
 		}
 		if failed {
 			times := repeated(line)
-			l.counts[0] += times
+			l.counts[authSSHFailed] += times
 			if ip, ok := lineIP(line); ok {
 				if l.perIP == nil {
 					l.perIP = map[string]uint64{}
@@ -236,7 +272,7 @@ func (l *logFile) countAuth(line []byte) {
 		}
 	}
 	if bytes.Contains(line, []byte("sudo")) && (bytes.Contains(line, []byte("incorrect password attempt")) || bytes.Contains(line, []byte("NOT in sudoers"))) {
-		l.counts[1]++
+		l.counts[authSudoFailed]++
 	}
 }
 
