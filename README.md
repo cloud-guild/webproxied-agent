@@ -182,6 +182,12 @@ WebProxiedの画面から、OS・ミドルウェアのパッケージを更新�
 docker run --rm -v "$PWD":/src -w /src golang:1.27.5-bookworm go test ./...
 ```
 
+導入スクリプトのテスト（使い捨ての環境だけで使います。エージェントを入れ、最後に消します）：
+
+```sh
+sudo INSTALL_TEST=1 sh scripts/test-install.sh
+```
+
 リリース：
 
 1. `v1.2.3` の形のタグを付けて push すると、GitHub Actions が下書きのリリースを作ります。
