@@ -53,6 +53,10 @@ active() {
     [ "$(systemctl is-active "$1")" = "active" ] || fail "$1 が動いていない"
 }
 
+has_acl() {
+    getfacl -Rnp /var/log /etc/ssh 2>/dev/null | grep "^\(default:\)\?user:$1:" > /dev/null
+}
+
 gone() {
     for p; do
         [ ! -e "$p" ] || fail "$p が残っている"
@@ -124,14 +128,13 @@ active webproxied-agent
 
 step "消す"
 uid="$(id -u "$AGENT_USER")"
+has_acl "$uid" || fail "読み取りの権限が足されていない"
 sh "$INSTALL" --uninstall > "$WORK/out" 2>&1 || fail "消せない"
 gone /opt/webproxied-agent /etc/webproxied-agent /etc/systemd/system/webproxied-agent.service \
     /usr/local/libexec/webproxied-agent /var/lib/webproxied-agent-os-update
 ! id "$AGENT_USER" > /dev/null 2>&1 || fail "ユーザーが残っている"
 grep -qx "  ユーザー $AGENT_USER" "$WORK/out" || fail "ユーザーを消したことを表示しない"
-if getfacl -Rnp /var/log /etc/ssh 2>/dev/null | grep -q "^\(default:\)\?user:$uid:"; then
-    fail "読み取りの権限が残っている"
-fi
+! has_acl "$uid" || fail "読み取りの権限が残っている"
 
 step "ユーザーの処理が残っているときに消す"
 sh "$INSTALL" --api-url "$URL" --token-file "$WORK/token" > "$WORK/out" 2>&1 || fail "もう一度入れられない"
