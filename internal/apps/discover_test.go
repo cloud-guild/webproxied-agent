@@ -37,6 +37,11 @@ func testdataRoot(t *testing.T, name string) string {
 }
 
 // Ubuntu: nginx の sites-enabled（リンク）、Apache の sites-enabled、Laravel の public、Bedrock、/home/*/public_html
+func (d *Discoverer) Discover(ctx context.Context) []Candidate {
+	apps, _ := d.DiscoverAll(ctx)
+	return apps
+}
+
 func TestDiscoverUbuntu(t *testing.T) {
 	got := discover(t, testdataRoot(t, "ubuntu"))
 	want := []Candidate{

@@ -103,10 +103,10 @@ func TestExcludeRules(t *testing.T) {
 	}{
 		{`{}`, nil, nil, false},
 		{`{"log_exclude": null}`, nil, nil, false},
-		{`{"log_exclude": {"user_agents": ["WebProxied"], "ips": ["52.1.2.3", "2001:db8::/32"]}}`, []string{"WebProxied"}, []string{"52.1.2.3", "2001:db8::/32"}, true},
+		{`{"log_exclude": {"user_agents": ["WebProxied"], "ips": ["203.0.113.3", "2001:db8::/32"]}}`, []string{"WebProxied"}, []string{"203.0.113.3", "2001:db8::/32"}, true},
 		{`{"log_exclude": {"user_agents": [], "ips": []}}`, []string{}, []string{}, true},
 		// 文字列でない要素は捨てる。配列でなければ空
-		{`{"log_exclude": {"user_agents": ["a", 1, null, {"x": 1}], "ips": "52.1.2.3"}}`, []string{"a"}, []string{}, true},
+		{`{"log_exclude": {"user_agents": ["a", 1, null, {"x": 1}], "ips": "203.0.113.3"}}`, []string{"a"}, []string{}, true},
 		{`{"log_exclude": {"user_agents": ["a"]}}`, []string{"a"}, []string{}, true},
 		{`{"log_exclude": "x"}`, []string{}, []string{}, true},
 	}

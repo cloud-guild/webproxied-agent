@@ -19,14 +19,14 @@ func TestUserAgent(t *testing.T) {
 		line, want string
 		ok         bool
 	}{
-		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "curl/8.0"`, "curl/8.0", true},
+		{`192.0.2.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "curl/8.0"`, "curl/8.0", true},
 		// 引用符の中のエスケープ（apache の \"）と、User-Agent の後のフィールド（nginx の $http_x_forwarded_for など）
-		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET /\"a HTTP/1.1" 200 - "https://x/\"y" "Mozilla \"q\"" "5.6.7.8"`, `Mozilla \"q\"`, true},
-		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" ""`, "", true},
+		{`192.0.2.4 - - [15/Dec/2026:10:00:00 +0900] "GET /\"a HTTP/1.1" 200 - "https://x/\"y" "Mozilla \"q\"" "198.51.100.8"`, `Mozilla \"q\"`, true},
+		{`192.0.2.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" ""`, "", true},
 		// common（User-Agent を記録しない）
-		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10`, "", false},
-		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-"`, "", false},
-		{`1.2.3.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "unterminated`, "", false},
+		{`192.0.2.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10`, "", false},
+		{`192.0.2.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-"`, "", false},
+		{`192.0.2.4 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10 "-" "unterminated`, "", false},
 		{`garbage`, "", false},
 	}
 	for _, c := range cases {
@@ -42,7 +42,7 @@ func TestSetLogExclude(t *testing.T) {
 	// 空・長すぎる User-Agent、IPでない値・ゾーン付きのアドレスは捨てる
 	c.SetLogExclude(
 		[]string{"", "  ", strings.Repeat("あ", 256), "WebProxied", strings.Repeat("あ", 255)},
-		[]string{"52.1.2.3", "203.0.113.9/24", "2001:db8::/32", "::ffff:198.51.100.0/120", "fe80::1%eth0", "x", "1.2.3.4/33", ""},
+		[]string{"198.51.100.77", "203.0.113.9/24", "2001:db8::/32", "::ffff:198.51.100.0/120", "fe80::1%eth0", "x", "192.0.2.4/33", ""},
 	)
 	if got := len(c.exclude.userAgents); got != 2 || c.exclude.userAgents[0] != "webproxied" {
 		t.Fatalf("user_agents: %q", c.exclude.userAgents)
@@ -51,7 +51,7 @@ func TestSetLogExclude(t *testing.T) {
 	for _, p := range c.exclude.prefixes {
 		prefixes = append(prefixes, p.String())
 	}
-	if got := strings.Join(prefixes, " "); got != "52.1.2.3/32 203.0.113.0/24 2001:db8::/32 198.51.100.0/24" {
+	if got := strings.Join(prefixes, " "); got != "198.51.100.77/32 203.0.113.0/24 2001:db8::/32 198.51.100.0/24" {
 		t.Fatalf("ips: %s", got)
 	}
 
@@ -74,11 +74,11 @@ func TestSetLogExclude(t *testing.T) {
 	}
 
 	// user_agents が空なら、アクセスログは除かず、エラーログは ips だけで除く
-	c.SetLogExclude([]string{}, []string{"52.1.2.3"})
-	if c.exclude.match([]byte(accessLine("52.1.2.3", "/", 200, webproxiedUA))) {
+	c.SetLogExclude([]string{}, []string{"198.51.100.77"})
+	if c.exclude.match([]byte(accessLine("198.51.100.77", "/", 200, webproxiedUA))) {
 		t.Fatal("user_agents が空なら、アクセスログは除かない")
 	}
-	if !c.exclude.matchError([]byte(`2026/12/17 07:00:00 [error] 1#1: *1 access forbidden by rule, client: 52.1.2.3, server: x, request: "GET //.env HTTP/1.1", host: "x"`)) {
+	if !c.exclude.matchError([]byte(`2026/12/17 07:00:00 [error] 1#1: *1 access forbidden by rule, client: 198.51.100.77, server: x, request: "GET //.env HTTP/1.1", host: "x"`)) {
 		t.Fatal("エラーログは ips だけで除く")
 	}
 }
@@ -168,21 +168,21 @@ func TestLogExcludeErrorCounts(t *testing.T) {
 
 func TestLogExcludeMatch(t *testing.T) {
 	c := &Collector{}
-	c.SetLogExclude([]string{"webproxied-siteverification"}, []string{"52.1.2.3", "203.0.113.0/24", "2001:db8::/32"})
+	c.SetLogExclude([]string{"webproxied-siteverification"}, []string{"198.51.100.77", "203.0.113.0/24", "2001:db8::/32"})
 	cases := []struct {
 		line string
 		want bool
 	}{
-		{accessLine("52.1.2.3", "/", 200, webproxiedUA), true},
+		{accessLine("198.51.100.77", "/", 200, webproxiedUA), true},
 		{accessLine("203.0.113.200", "/", 200, webproxiedUA), true},
 		{accessLine("2001:db8::5", "/", 200, webproxiedUA), true},
 		// IPv4 を IPv6 の形で記録したアドレス
-		{accessLine("::ffff:52.1.2.3", "/", 200, webproxiedUA), true},
+		{accessLine("::ffff:198.51.100.77", "/", 200, webproxiedUA), true},
 		// IPだけ・User-Agent だけでは除かない
-		{accessLine("52.1.2.3", "/", 200, "curl/8.0"), false},
+		{accessLine("198.51.100.77", "/", 200, "curl/8.0"), false},
 		{accessLine("198.51.100.1", "/", 200, webproxiedUA), false},
 		// common（User-Agent を記録しない）では除かない
-		{`52.1.2.3 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10`, false},
+		{`198.51.100.77 - - [15/Dec/2026:10:00:00 +0900] "GET / HTTP/1.1" 200 10`, false},
 		// 先頭がIPでない（ホスト名を記録する設定）なら除かない
 		{accessLine("monitor.example", "/", 200, webproxiedUA), false},
 	}
@@ -193,7 +193,7 @@ func TestLogExcludeMatch(t *testing.T) {
 	}
 
 	var none *logExclude
-	if none.match([]byte(accessLine("52.1.2.3", "/", 200, webproxiedUA))) {
+	if none.match([]byte(accessLine("198.51.100.77", "/", 200, webproxiedUA))) {
 		t.Fatal("条件が無ければ除かない")
 	}
 }
@@ -260,13 +260,13 @@ func TestLogExcludeCounts(t *testing.T) {
 		{Path: access, Software: "nginx", Kind: "access", Format: "combined"},
 		{Path: errorLog, Software: "nginx", Kind: "error"},
 	})
-	c.SetLogExclude([]string{"WebProxied-SiteVerification"}, []string{"52.1.2.3"})
+	c.SetLogExclude([]string{"WebProxied-SiteVerification"}, []string{"198.51.100.77"})
 	appendLog(t, access,
-		accessLine("52.1.2.3", "/probe", 500, webproxiedUA),
-		accessLine("52.1.2.3", "/probe", 200, webproxiedUA),
-		accessLine("52.1.2.3", "/page", 200, "curl/8.0"),
+		accessLine("198.51.100.77", "/probe", 500, webproxiedUA),
+		accessLine("198.51.100.77", "/probe", 200, webproxiedUA),
+		accessLine("198.51.100.77", "/page", 200, "curl/8.0"),
 		accessLine("192.0.2.7", "/page", 503, webproxiedUA))
-	appendLog(t, errorLog, "2026/12/15 10:00:00 [error] 1#1: *1 x, client: 52.1.2.3, request: \"GET / HTTP/1.1\", host: \"x\", user_agent: \""+webproxiedUA+"\"\n")
+	appendLog(t, errorLog, "2026/12/15 10:00:00 [error] 1#1: *1 x, client: 198.51.100.77, request: \"GET / HTTP/1.1\", host: \"x\", user_agent: \""+webproxiedUA+"\"\n")
 	*now = now.Add(time.Minute)
 
 	m := c.Collect(t.Context())
@@ -292,7 +292,7 @@ func TestLogExcludeCounts(t *testing.T) {
 
 	// 条件を空にしたら、除かない
 	c.SetLogExclude([]string{}, []string{})
-	appendLog(t, access, accessLine("52.1.2.3", "/probe", 200, webproxiedUA))
+	appendLog(t, access, accessLine("198.51.100.77", "/probe", 200, webproxiedUA))
 	*now = now.Add(time.Minute)
 	c.Commit()
 	m = c.Collect(t.Context())
@@ -309,8 +309,8 @@ func TestLogExcludeLegacy(t *testing.T) {
 	access := filepath.Join(dir, "access.log")
 	appendLog(t, access)
 	c.SetAccessLogs([]AccessLogSpec{{Path: access, Format: "combined"}})
-	c.SetLogExclude([]string{"webproxied"}, []string{"52.1.2.3"})
-	appendLog(t, access, accessLine("52.1.2.3", "/", 502, webproxiedUA), accessLine("10.0.0.1", "/", 502, "curl"))
+	c.SetLogExclude([]string{"webproxied"}, []string{"198.51.100.77"})
+	appendLog(t, access, accessLine("198.51.100.77", "/", 502, webproxiedUA), accessLine("10.0.0.1", "/", 502, "curl"))
 	*now = now.Add(time.Minute)
 
 	if got := c.Collect(t.Context()).AccessLog; got.Total != 1 || got.Status5xx != 1 {

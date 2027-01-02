@@ -363,9 +363,7 @@ func split(line string) []string {
 			return []string{line}
 		}
 		words, rest = []string{line[:i]}, strings.TrimLeft(line[i:], " \t")
-		if strings.HasPrefix(rest, "=") {
-			rest = rest[1:]
-		}
+		rest = strings.TrimPrefix(rest, "=")
 	}
 
 	for {

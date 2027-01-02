@@ -186,12 +186,6 @@ func (a *accessLogs) read(now time.Time) {
 	a.lastCollect = now
 }
 
-// collect は、ログを読み、アクセスログを合わせた件数を返す（metrics.access_log）。
-func (a *accessLogs) collect(now time.Time) *AccessLog {
-	a.read(now)
-	return a.accessLog(now)
-}
-
 func (a *accessLogs) accessLog(now time.Time) *AccessLog {
 	out := &AccessLog{}
 	for _, f := range a.files {
