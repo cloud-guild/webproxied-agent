@@ -1116,17 +1116,29 @@ uninstall() {
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload || true
     fi
+    userdel_error=""
     if id "$AGENT_USER" >/dev/null 2>&1; then
-        userdel "$AGENT_USER" 2>/dev/null || true
+        userdel_error="$(userdel "$AGENT_USER" 2>&1)" || true
+    fi
+    user_left=0
+    if id "$AGENT_USER" >/dev/null 2>&1; then
+        user_left=1
     fi
     getent group "$AGENT_USER" >/dev/null 2>&1 && { groupdel "$AGENT_USER" 2>/dev/null || true; }
     echo "削除しました:"
     echo "  サービス"
     echo "  ${PREFIX}"
     echo "  ${CONFIG_DIR}"
-    echo "  ユーザー ${AGENT_USER}"
+    [ "$user_left" = "1" ] || echo "  ユーザー ${AGENT_USER}"
     echo "  ログのディレクトリ・ファイルとSSHの設定の読み取り（${ACL_UNIT}.timer を含む）"
     [ -z "$OS_UPDATE_SUMMARY" ] || echo "  OSの更新の仕組み（${OS_UPDATE_UNIT}.path・${OS_UPDATE_SCRIPT}・${OS_UPDATE_STATE_DIR}）"
+    if [ "$user_left" = "1" ]; then
+        echo "消せなかったもの:"
+        echo "  ユーザー ${AGENT_USER}"
+        [ -z "$userdel_error" ] || echo "  理由: ${userdel_error}"
+        echo "  このユーザーの処理（ps -u ${AGENT_USER} で確かめられます）が終わってから、次のコマンドで消してください:"
+        echo "    sudo userdel ${AGENT_USER}"
+    fi
 }
 
 # agent_can_read は、エージェントのユーザーが、すべて読めるか（ディレクトリは、一覧と通過も要る）。
