@@ -1,0 +1,37 @@
+name: release
+
+# v1.2.3 の形のタグを付けると、実行ファイルとchecksums.txtを作り、下書きのリリースにする。
+# 署名（checksums.txt.sig）は、秘密鍵を持つ人が手元で scripts/sign-release.sh を実行して添付し、公開する（GitHubに秘密鍵を置かない）。
+# sign-release.sh は、手元で同じ版を作り直し、ハッシュが一致することを確かめてから署名する（ビルドの環境が乗っ取られても、署名しない）。
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./... && go test ./...
+      - name: build
+        run: |
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" -o dist/webproxied-agent_linux_$arch ./cmd/webproxied-agent
+          done
+          cp packaging/os-update.sh dist/webproxied-agent-os-update
+          # 1行目に版を入れる（署名は版も含む。古い正しい版を、新しいタグで配り直されても、エージェントが見分ける）
+          (cd dist && { echo "version: ${GITHUB_REF_NAME}"; sha256sum webproxied-agent_linux_* webproxied-agent-os-update; } > checksums.txt)
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --title "$GITHUB_REF_NAME" --notes "署名（checksums.txt.sig）を添付してから公開します。"

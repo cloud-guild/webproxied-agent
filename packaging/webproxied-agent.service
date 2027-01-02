@@ -1,0 +1,36 @@
+[Unit]
+Description=WebProxied Agent
+Documentation=https://github.com/cloud-guild/webproxied-agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=webproxied-agent
+Group=webproxied-agent
+ExecStart=/opt/webproxied-agent/webproxied-agent run
+# 自動更新で実行ファイルを置き換えたら、終了して再起動する（更新した版が送信に成功しなければ、3回目の起動で元の版へ戻す）
+Restart=always
+RestartSec=10
+# 読み取りだけを行う。書き込めるのは、エージェントの実行ファイルの場所だけ
+NoNewPrivileges=yes
+ProtectSystem=strict
+# /home の下のアプリ（KUSANAGI など）の版と、/home の容量を読めるよう、読み取りだけで見せる（読めるのは、専用ユーザーの権限の範囲だけ）
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadWritePaths=/opt/webproxied-agent
+
+[Install]
+WantedBy=multi-user.target

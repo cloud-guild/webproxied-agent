@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "g=\"$(git -C \"$CLAUDE_PROJECT_DIR\" rev-parse --path-format=absolute --git-common-dir)/public-guard/guard.py\"; [ -f \"$g\" ] || exit 0; exec python3 -I \"$g\" claude",
+            "timeout": 20,
+            "statusMessage": "公開してよい内容かを確かめています"
+          }
+        ]
+      }
+    ]
+  }
+}
